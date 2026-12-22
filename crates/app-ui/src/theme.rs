@@ -159,6 +159,10 @@ pub struct UiPrefs {
     pub theme: UiThemeMode,
     pub minimize_to_tray: bool,
     pub last_tab: NavTab,
+    pub auto_refresh_on_power: bool,
+    pub ac_refresh_hz: u32,
+    pub dc_refresh_hz: u32,
+    pub sync_refresh_with_mode: bool,
 }
 
 impl Default for UiPrefs {
@@ -167,6 +171,10 @@ impl Default for UiPrefs {
             theme: UiThemeMode::Dark,
             minimize_to_tray: true,
             last_tab: NavTab::Overview,
+            auto_refresh_on_power: false,
+            ac_refresh_hz: 240,
+            dc_refresh_hz: 60,
+            sync_refresh_with_mode: false,
         }
     }
 }
@@ -199,5 +207,23 @@ impl UiPrefs {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(path, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_prefs_deserializes_legacy_json_with_defaults() {
+        let legacy = r#"{"theme":"light","minimize_to_tray":false,"last_tab":"fan_curve"}"#;
+        let prefs: UiPrefs = serde_json::from_str(legacy).unwrap();
+        assert_eq!(prefs.theme, UiThemeMode::Light);
+        assert!(!prefs.minimize_to_tray);
+        assert_eq!(prefs.last_tab, NavTab::FanCurve);
+        assert!(!prefs.auto_refresh_on_power);
+        assert_eq!(prefs.ac_refresh_hz, 240);
+        assert_eq!(prefs.dc_refresh_hz, 60);
+        assert!(!prefs.sync_refresh_with_mode);
     }
 }

@@ -13,6 +13,7 @@ use hw_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::display::DisplayRefreshState;
 use crate::theme::UiThemeMode;
 
 pub const HISTORY_CAPACITY: usize = 60;
@@ -253,6 +254,13 @@ pub struct AppStore {
 
     pub write_lock_dialog_open: bool,
     pub write_lock_error: Option<String>,
+
+    pub display_refresh: DisplayRefreshState,
+    pub auto_refresh_on_power: bool,
+    pub ac_refresh_hz: u32,
+    pub dc_refresh_hz: u32,
+    pub sync_refresh_with_mode: bool,
+    pub autostart_enabled: bool,
 }
 
 impl AppStore {
@@ -297,6 +305,12 @@ impl AppStore {
             last_hotkey_time: None,
             write_lock_dialog_open: false,
             write_lock_error: None,
+            display_refresh: DisplayRefreshState::default(),
+            auto_refresh_on_power: false,
+            ac_refresh_hz: 240,
+            dc_refresh_hz: 60,
+            sync_refresh_with_mode: false,
+            autostart_enabled: false,
         }
     }
 

@@ -3,7 +3,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod components;
+mod display;
 mod mock_gpu;
 mod state;
 mod theme;
@@ -14,14 +16,13 @@ mod worker;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
-use gpui_component::Root;
+use gpui::{App, AppContext as _, QuitMode};
 use hw_core::{
     AcpiEcBus, EcBus, HardwareController, MockEcBus, NvmlReader, SafetyGuard, SystemReader,
     TelemetryService,
 };
 
-use crate::app::MechrevoApp;
+use crate::app::AppHost;
 use crate::theme::{UiPrefs, apply_to_gpui};
 
 gpui_kit_assets::icon_assets!(
@@ -53,7 +54,10 @@ gpui_kit_assets::icon_assets!(
         Lock,
         LockOpen,
         MemoryStick,
+        Monitor,
         Moon,
+        Power,
+        RefreshCw,
         Settings2,
         ShieldCheck,
         Sun,
@@ -232,50 +236,25 @@ fn main() {
             gpui_component::init(cx);
             apply_to_gpui(prefs.theme, cx);
 
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(600.))),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(crate::app::WINDOW_TITLE.into()),
-                    ..Default::default()
-                }),
-                show: !start_minimized,
-                ..Default::default()
-            };
-
-            let telemetry = Arc::clone(&telemetry);
-            let guard = Arc::clone(&guard);
-            let controller = Arc::clone(&controller);
-            let prefs = prefs.clone();
-            let audit_display = audit_display.clone();
-
-            let opening = cx.open_window(options, move |window, cx| {
-                window.set_window_title(crate::app::WINDOW_TITLE);
-                let view = cx.new(|cx| {
-                    MechrevoApp::new(
-                        window,
-                        cx,
-                        telemetry,
-                        guard,
-                        controller,
-                        prefs,
-                        is_mock,
-                        allow_write_arg,
-                        audit_display,
-                        start_minimized,
-                    )
-                });
-                cx.new(|cx| Root::new(view, window, cx))
+            let host = cx.new(|cx| {
+                AppHost::new(
+                    cx,
+                    Arc::clone(&telemetry),
+                    Arc::clone(&guard),
+                    Arc::clone(&controller),
+                    prefs.clone(),
+                    is_mock,
+                    allow_write_arg,
+                    audit_display.clone(),
+                    start_minimized,
+                )
             });
-            cx.spawn(async move |cx| {
-                if let Err(err) = opening.await {
-                    log::error!("打开主窗口失败: {err:#}");
-                    let _ = cx.update(|cx| cx.quit());
-                } else {
-                    let _ = cx.update(|cx| cx.activate(true));
-                }
-            })
-            .detach();
+
+            // `--minimized` 冷启动时不创建主窗口与 D3D11 SwapChain，直接驻留托盘。
+            if !start_minimized {
+                host.update(cx, |h, cx| {
+                    h.show_or_open_window(cx);
+                });
+            }
         });
 }

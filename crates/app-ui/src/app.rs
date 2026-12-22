@@ -1,26 +1,31 @@
-//! 根窗口壳层：220px 固定侧栏 + 56px 顶栏 + 优先级横幅 + 5 大视图 + 托盘与后台事件桥接。
+//! 应用级宿主 `AppHost`（持有长生命周期硬件线程与托盘）+ 可销毁窗口视图 `MechrevoApp`。
+//!
+//! 关闭窗口最小化至托盘时会真正销毁 GPUI 窗口与 D3D11 SwapChain，点击托盘图标按需重建窗口。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, div, px,
+    MouseButton, ParentElement, Pixels, Point, Render, Styled, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
-use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_component::{Disableable as _, Icon, Root, Sizable as _};
 use gpui_kit_assets::IconName;
-use hw_core::registers::{PerfMode, PowerLimits, PresetMode, default_fan_table};
+use hw_core::registers::{PerfMode, PowerLimits, default_fan_table};
 use hw_core::{HardwareController, SafetyGuard, TelemetryService, UNLOCK_CONFIRMATION};
 
+use crate::autostart;
 use crate::components::banner::{BannerAction, render_banner};
 use crate::components::fan_curve_canvas::{CurveCoords, apply_drag_point, hit_test_point};
 use crate::components::toast::render_toasts;
 use crate::components::write_lock_dialog::{WriteLockDialogEvent, render_write_lock_dialog};
-use crate::state::{AppStore, FanSide, NavTab, ToastLevel, extract_local_hms, format_hotkey_event};
+use crate::display;
+use crate::state::{AppStore, NavTab, ToastLevel, extract_local_hms, format_hotkey_event};
 use crate::theme::{MONO_FONT_FAMILY, Palette, UiPrefs, apply_to_gpui};
 use crate::tray::{TrayAction, TrayController};
 use crate::views::battery_keyboard::render_battery_keyboard;
@@ -28,27 +33,25 @@ use crate::views::diagnostics::{DiagnosticsAction, render_diagnostics};
 use crate::views::fan_curve::{FanCurveAction, render_fan_curve};
 use crate::views::overview::{OverviewAction, render_overview};
 use crate::views::performance::{PerfAction, render_performance};
-use crate::worker::{CommandOutcome, POLL_FOREGROUND, POLL_HIDDEN, WorkerCmd, WorkerEvent, WorkerHandle};
+use crate::worker::{
+    CommandOutcome, POLL_FOREGROUND, POLL_HIDDEN, WorkerCmd, WorkerEvent, WorkerHandle,
+};
 
 pub const WINDOW_TITLE: &str = "GM5HG0A Control";
 
-pub struct MechrevoApp {
-    store: AppStore,
-    worker: WorkerHandle,
-    tray: Option<TrayController>,
-    unlock_input: Entity<InputState>,
-    pl1_slider: Entity<SliderState>,
-    pl2_slider: Entity<SliderState>,
-    pl4_slider: Entity<SliderState>,
-    dragging_fan_idx: Option<usize>,
-    _subscriptions: Vec<Subscription>,
-    _poll_task: gpui::Task<()>,
+/// 应用级宿主实体：无窗口时仍常驻后台托盘，负责硬件轮询、托盘事件、自动刷新率与窗口生命周期。
+pub struct AppHost {
+    pub store: AppStore,
+    pub worker: WorkerHandle,
+    pub tray: Option<TrayController>,
+    pub active_window: Option<WindowHandle<Root>>,
+    last_ac_online: Option<bool>,
+    _pump_task: gpui::Task<()>,
 }
 
-impl MechrevoApp {
+impl AppHost {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        window: &mut Window,
         cx: &mut Context<Self>,
         telemetry: Arc<TelemetryService>,
         guard: Arc<SafetyGuard>,
@@ -68,6 +71,16 @@ impl MechrevoApp {
             audit_path_display,
         );
         store.window_hidden = start_minimized;
+        store.auto_refresh_on_power = prefs.auto_refresh_on_power;
+        store.ac_refresh_hz = prefs.ac_refresh_hz;
+        store.dc_refresh_hz = prefs.dc_refresh_hz;
+        store.sync_refresh_with_mode = prefs.sync_refresh_with_mode;
+        store.display_refresh = display::query_display_refresh(is_mock);
+        store.autostart_enabled = if is_mock {
+            false
+        } else {
+            autostart::is_autostart_enabled()
+        };
 
         let worker = WorkerHandle::spawn(telemetry, guard, controller, is_mock);
         if start_minimized {
@@ -82,80 +95,29 @@ impl MechrevoApp {
             }
         };
 
-        let unlock_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(UNLOCK_CONFIRMATION)
-        });
-        let pl1_slider = cx.new(|_| {
-            SliderState::new()
-                .min(15.0)
-                .max(90.0)
-                .step(1.0)
-                .default_value(65.0)
-        });
-        let pl2_slider = cx.new(|_| {
-            SliderState::new()
-                .min(15.0)
-                .max(90.0)
-                .step(1.0)
-                .default_value(65.0)
-        });
-        let pl4_slider = cx.new(|_| {
-            SliderState::new()
-                .min(15.0)
-                .max(100.0)
-                .step(1.0)
-                .default_value(100.0)
-        });
-
-        let mut subs = Vec::new();
-        for (which, slider) in [(1u8, &pl1_slider), (2u8, &pl2_slider), (4u8, &pl4_slider)] {
-            subs.push(cx.subscribe(slider, move |this, _slider, ev: &SliderEvent, cx| {
-                let (SliderEvent::Change(val) | SliderEvent::Release(val)) = ev;
-                let v = val.end().round() as u8;
-                let mut cur = this.store.draft_pl.unwrap_or(PowerLimits {
-                    pl1: 65,
-                    pl2: 65,
-                    pl4: 100,
-                });
-                match which {
-                    1 => cur.pl1 = v.clamp(15, 90),
-                    2 => cur.pl2 = v.clamp(15, 90),
-                    _ => cur.pl4 = v.clamp(15, 100),
-                }
-                this.store.draft_pl = Some(cur);
-                this.store.draft_pl_dirty = true;
-                cx.notify();
-            }));
+        if let Some(t) = &tray {
+            t.sync_state(
+                false,
+                true,
+                false,
+                store.display_refresh.current_hz,
+                &store.display_refresh.supported_hz,
+                "GM5HG0A Control | 正在初始化...",
+            );
         }
 
-        // 拦截关闭窗口事件：默认最小化到托盘并降频轮询（可在设置关闭）。
-        let entity_for_close = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_window, cx| {
-            let mut allow_close = true;
-            let _ = entity_for_close.update(cx, |this, cx| {
-                if this.store.minimize_to_tray && this.tray.is_some() {
-                    this.hide_to_tray(cx);
-                    allow_close = false;
-                } else {
-                    this.worker.shutdown();
-                    cx.quit();
-                }
-            });
-            allow_close
-        });
-
         // 主线程轻量异步泵：每 100ms 非阻塞消费后台事件 + 托盘事件 + Toast 过期清理。
-        let poll_task = cx.spawn(async move |this, cx| {
+        let pump_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                let should_continue = this
-                    .update(cx, |app, cx| {
-                        app.pump_events(cx);
+                let ok = this
+                    .update(cx, |host, cx| {
+                        host.pump_events(cx);
                     })
                     .is_ok();
-                if !should_continue {
+                if !ok {
                     break;
                 }
             }
@@ -165,35 +127,150 @@ impl MechrevoApp {
             store,
             worker,
             tray,
-            unlock_input,
-            pl1_slider,
-            pl2_slider,
-            pl4_slider,
-            dragging_fan_idx: None,
-            _subscriptions: subs,
-            _poll_task: poll_task,
+            active_window: None,
+            last_ac_online: None,
+            _pump_task: pump_task,
         }
     }
 
-    fn save_prefs(&self) {
+    pub fn save_prefs(&self) {
         UiPrefs {
             theme: self.store.theme_mode,
             minimize_to_tray: self.store.minimize_to_tray,
             last_tab: self.store.active_tab,
+            auto_refresh_on_power: self.store.auto_refresh_on_power,
+            ac_refresh_hz: self.store.ac_refresh_hz,
+            dc_refresh_hz: self.store.dc_refresh_hz,
+            sync_refresh_with_mode: self.store.sync_refresh_with_mode,
         }
         .save();
     }
 
-    fn sync_pl_sliders(&self, pls: PowerLimits, window: &mut Window, cx: &mut Context<Self>) {
-        self.pl1_slider.update(cx, |s, cx| {
-            s.set_value(SliderValue::Single(f32::from(pls.pl1)), window, cx);
+    fn build_tooltip(&self) -> String {
+        match &self.store.telemetry {
+            Some(t) => format!(
+                "GM5HG0A | CPU {}°C? · GPU {}°C | {}/{} RPM",
+                t.cpu_temp, t.gpu_temp, t.cpu_fan_rpm, t.gpu_fan_rpm
+            ),
+            None => "GM5HG0A Control | 正在读取硬件遥测...".to_string(),
+        }
+    }
+
+    fn sync_tray(&self) {
+        if let Some(tray) = &self.tray {
+            let tooltip = self.build_tooltip();
+            tray.sync_state(
+                self.store.can_write(),
+                self.store.is_read_only(),
+                self.store.state.as_ref().is_some_and(|s| s.fan_boost),
+                self.store.display_refresh.current_hz,
+                &self.store.display_refresh.supported_hz,
+                &tooltip,
+            );
+        }
+    }
+
+    /// 激活已有窗口，或在托盘销毁态按需重建主窗口（恢复前台 `1500ms` 轮询）。
+    pub fn show_or_open_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.active_window {
+            let alive = handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                })
+                .is_ok();
+            if alive {
+                cx.activate(true);
+                return;
+            }
+            self.active_window = None;
+        }
+
+        self.store.window_hidden = false;
+        self.store.display_refresh = display::query_display_refresh(self.store.is_mock);
+        if !self.store.is_mock {
+            self.store.autostart_enabled = autostart::is_autostart_enabled();
+        }
+        self.worker
+            .send(WorkerCmd::SetPollingInterval(POLL_FOREGROUND));
+        self.worker.send(WorkerCmd::RefreshNow {
+            include_state: true,
+            include_audit: false,
         });
-        self.pl2_slider.update(cx, |s, cx| {
-            s.set_value(SliderValue::Single(f32::from(pls.pl2)), window, cx);
+
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.), px(600.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some(WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            show: true,
+            ..Default::default()
+        };
+
+        let host_entity = cx.entity().clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            window.set_window_title(WINDOW_TITLE);
+            let view = cx.new(|cx| MechrevoApp::new(host_entity.clone(), window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
         });
-        self.pl4_slider.update(cx, |s, cx| {
-            s.set_value(SliderValue::Single(f32::from(pls.pl4)), window, cx);
-        });
+
+        cx.spawn(async move |this, cx| match opening.await {
+            Ok(handle) => {
+                let _ = this.update(cx, |host, cx| {
+                    host.active_window = Some(handle);
+                    cx.activate(true);
+                });
+            }
+            Err(err) => {
+                log::error!("按需打开主窗口失败: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    /// 主窗口关闭入托盘后清空句柄并降频后台轮询至 `5000ms`。
+    pub fn on_window_closed(&mut self, cx: &mut Context<Self>) {
+        self.active_window = None;
+        self.store.window_hidden = true;
+        self.store.write_lock_dialog_open = false;
+        self.worker.send(WorkerCmd::SetPollingInterval(POLL_HIDDEN));
+        self.sync_tray();
+        cx.notify();
+    }
+
+    pub fn send_mode(&mut self, mode: PerfMode, pls: Option<PowerLimits>) {
+        if self.store.is_busy("set_mode") {
+            return;
+        }
+        self.store.busy_actions.insert("set_mode");
+        self.worker.send(WorkerCmd::SetMode { mode, pls });
+    }
+
+    pub fn send_fan_boost(&mut self, enabled: bool) {
+        if self.store.is_busy("fan_boost") {
+            return;
+        }
+        self.store.busy_actions.insert("fan_boost");
+        self.worker.send(WorkerCmd::SetFanBoost(enabled));
+    }
+
+    pub fn apply_refresh_rate(&mut self, target_hz: u32, reason: Option<&str>) {
+        match display::set_display_refresh_hz(target_hz, self.store.is_mock) {
+            Ok(applied) => {
+                self.store.display_refresh.current_hz = applied;
+                let msg = match reason {
+                    Some(r) => format!("{r}：已切换刷新率至 {applied} Hz"),
+                    None => format!("已切换刷新率至 {applied} Hz"),
+                };
+                self.store.push_toast(ToastLevel::Success, msg);
+            }
+            Err(err) => {
+                self.store.push_toast(ToastLevel::Error, err);
+            }
+        }
+        self.sync_tray();
     }
 
     fn pump_events(&mut self, cx: &mut Context<Self>) {
@@ -206,6 +283,23 @@ impl MechrevoApp {
                     self.store.health = Some(h);
                 }
                 WorkerEvent::TelemetryUpdated(snap) => {
+                    // 检测 AC/DC 电源边沿变化，若开启自动刷新率则执行切换。
+                    let curr_ac = snap.battery.ac_online;
+                    if let (Some(prev), Some(curr)) = (self.last_ac_online, curr_ac)
+                        && prev != curr
+                        && self.store.auto_refresh_on_power
+                    {
+                        let target_hz = if curr {
+                            self.store.ac_refresh_hz
+                        } else {
+                            self.store.dc_refresh_hz
+                        };
+                        let label = if curr { "已接通电源" } else { "已切换电池供电" };
+                        self.apply_refresh_rate(target_hz, Some(label));
+                    }
+                    if curr_ac.is_some() {
+                        self.last_ac_online = curr_ac;
+                    }
                     self.store.apply_telemetry(snap);
                 }
                 WorkerEvent::StateUpdated(st) => {
@@ -225,7 +319,8 @@ impl MechrevoApp {
                             if read_only {
                                 self.store.push_toast(ToastLevel::Info, "EC 写入已重新锁定只读");
                             } else {
-                                self.store.push_toast(ToastLevel::Warning, "EC 写入已解锁，请谨慎操作");
+                                self.store
+                                    .push_toast(ToastLevel::Warning, "EC 写入已解锁，请谨慎操作");
                                 self.store.write_lock_dialog_open = false;
                                 self.store.write_lock_error = None;
                             }
@@ -239,11 +334,25 @@ impl MechrevoApp {
                                 ToastLevel::Success,
                                 format!("性能模式已切换为 {:?}", res.requested_mode),
                             );
+                            if self.store.sync_refresh_with_mode {
+                                let target_hz = match res.requested_mode {
+                                    PerfMode::Office => self.store.dc_refresh_hz,
+                                    PerfMode::Gaming | PerfMode::Turbo => self.store.ac_refresh_hz,
+                                    PerfMode::Custom => self.store.display_refresh.current_hz,
+                                };
+                                if target_hz != self.store.display_refresh.current_hz {
+                                    self.apply_refresh_rate(target_hz, Some("模式联动"));
+                                }
+                            }
                         }
                         Ok(CommandOutcome::FanBoostChanged(res)) => {
                             self.store.push_toast(
                                 ToastLevel::Success,
-                                if res.enabled { "已开启一键强冷" } else { "已关闭强冷模式" },
+                                if res.enabled {
+                                    "已开启一键强冷"
+                                } else {
+                                    "已关闭强冷模式"
+                                },
                             );
                         }
                         Ok(CommandOutcome::FanCurveSaved(res)) => {
@@ -300,7 +409,6 @@ impl MechrevoApp {
             dirty = true;
         }
 
-        // 消费系统托盘点击与右键菜单事件（先拷贝动作列表，避免与 `&self.tray` 借用冲突）。
         let tray_actions = self
             .tray
             .as_ref()
@@ -308,8 +416,9 @@ impl MechrevoApp {
             .unwrap_or_default();
         for act in tray_actions {
             match act {
-                TrayAction::ShowWindow => self.show_from_tray(cx),
+                TrayAction::ShowWindow => self.show_or_open_window(cx),
                 TrayAction::SetMode(mode) => self.send_mode(mode, None),
+                TrayAction::SetRefreshRate(hz) => self.apply_refresh_rate(hz, Some("托盘切换")),
                 TrayAction::ToggleFanBoost => {
                     let next = !self.store.state.as_ref().is_some_and(|s| s.fan_boost);
                     self.send_fan_boost(next);
@@ -329,82 +438,142 @@ impl MechrevoApp {
             }
             dirty = true;
         }
-        if dirty && let Some(tray) = &self.tray {
-            let tooltip = self.build_tooltip();
-            tray.sync_state(
-                self.store.can_write(),
-                self.store.is_read_only(),
-                self.store.state.as_ref().is_some_and(|s| s.fan_boost),
-                &tooltip,
-            );
-        }
 
         if dirty {
+            self.sync_tray();
             cx.notify();
         }
     }
+}
 
-    fn build_tooltip(&self) -> String {
-        match &self.store.telemetry {
-            Some(t) => format!(
-                "GM5HG0A | CPU {}°C? · GPU {}°C | {}/{} RPM",
-                t.cpu_temp, t.gpu_temp, t.cpu_fan_rpm, t.gpu_fan_rpm
-            ),
-            None => "GM5HG0A Control | 正在读取硬件遥测...".to_string(),
-        }
-    }
+/// 轻量化窗口视图：仅持有窗口级控件状态与 `host` 实体引用，可随时安全销毁重建。
+pub struct MechrevoApp {
+    host: Entity<AppHost>,
+    unlock_input: Entity<InputState>,
+    pl1_slider: Entity<SliderState>,
+    pl2_slider: Entity<SliderState>,
+    pl4_slider: Entity<SliderState>,
+    dragging_fan_idx: Option<usize>,
+    _subscriptions: Vec<Subscription>,
+}
 
-    fn hide_to_tray(&mut self, cx: &mut Context<Self>) {
-        self.store.window_hidden = true;
-        self.worker.send(WorkerCmd::SetPollingInterval(POLL_HIDDEN));
-        set_main_window_visible(false);
-        cx.notify();
-    }
+impl MechrevoApp {
+    pub fn new(host: Entity<AppHost>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let init_pl = host
+            .read(cx)
+            .store
+            .draft_pl
+            .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 });
 
-    fn show_from_tray(&mut self, cx: &mut Context<Self>) {
-        self.store.window_hidden = false;
-        self.worker
-            .send(WorkerCmd::SetPollingInterval(POLL_FOREGROUND));
-        self.worker.send(WorkerCmd::RefreshNow {
-            include_state: true,
-            include_audit: false,
+        let unlock_input = cx.new(|cx| InputState::new(window, cx).placeholder(UNLOCK_CONFIRMATION));
+        let pl1_slider = cx.new(|_| {
+            SliderState::new()
+                .min(15.0)
+                .max(90.0)
+                .step(1.0)
+                .default_value(f32::from(init_pl.pl1))
         });
-        set_main_window_visible(true);
-        cx.activate(true);
-        cx.notify();
-    }
-
-    fn send_mode(&mut self, mode: PerfMode, pls: Option<PowerLimits>) {
-        if self.store.is_busy("set_mode") {
-            return;
-        }
-        self.store.busy_actions.insert("set_mode");
-        self.worker.send(WorkerCmd::SetMode { mode, pls });
-    }
-
-    fn send_fan_boost(&mut self, enabled: bool) {
-        if self.store.is_busy("fan_boost") {
-            return;
-        }
-        self.store.busy_actions.insert("fan_boost");
-        self.worker.send(WorkerCmd::SetFanBoost(enabled));
-    }
-
-    fn open_write_lock_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.write_lock_dialog_open = true;
-        self.store.write_lock_error = None;
-        self.unlock_input.update(cx, |inp, cx| {
-            inp.set_value("", window, cx);
+        let pl2_slider = cx.new(|_| {
+            SliderState::new()
+                .min(15.0)
+                .max(90.0)
+                .step(1.0)
+                .default_value(f32::from(init_pl.pl2))
         });
-        cx.notify();
+        let pl4_slider = cx.new(|_| {
+            SliderState::new()
+                .min(15.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(f32::from(init_pl.pl4))
+        });
+
+        let mut subs = Vec::new();
+        // 监听宿主状态变化并重绘当前窗口。
+        subs.push(cx.observe(&host, |_, _, cx| cx.notify()));
+
+        for (which, slider) in [(1u8, &pl1_slider), (2u8, &pl2_slider), (4u8, &pl4_slider)] {
+            let h = host.clone();
+            subs.push(cx.subscribe(slider, move |_this, _slider, ev: &SliderEvent, cx| {
+                let (SliderEvent::Change(val) | SliderEvent::Release(val)) = ev;
+                let v = val.end().round() as u8;
+                h.update(cx, |host, cx| {
+                    let mut cur = host.store.draft_pl.unwrap_or(PowerLimits {
+                        pl1: 65,
+                        pl2: 65,
+                        pl4: 100,
+                    });
+                    match which {
+                        1 => cur.pl1 = v.clamp(15, 90),
+                        2 => cur.pl2 = v.clamp(15, 90),
+                        _ => cur.pl4 = v.clamp(15, 100),
+                    }
+                    host.store.draft_pl = Some(cur);
+                    host.store.draft_pl_dirty = true;
+                    cx.notify();
+                });
+            }));
+        }
+
+        // 关闭窗口时若开启最小化到托盘，则真正返回 true 销毁窗口以释放 D3D11 SwapChain。
+        let host_close = host.clone();
+        window.on_window_should_close(cx, move |_window, cx| {
+            host_close.update(cx, |h, cx| {
+                if h.store.minimize_to_tray && h.tray.is_some() {
+                    h.on_window_closed(cx);
+                } else {
+                    h.worker.shutdown();
+                    cx.quit();
+                }
+            });
+            true
+        });
+
+        Self {
+            host,
+            unlock_input,
+            pl1_slider,
+            pl2_slider,
+            pl4_slider,
+            dragging_fan_idx: None,
+            _subscriptions: subs,
+        }
+    }
+
+    fn sync_pl_sliders(&self, pls: PowerLimits, window: &mut Window, cx: &mut Context<Self>) {
+        self.pl1_slider.update(cx, |s, cx| {
+            s.set_value(SliderValue::Single(f32::from(pls.pl1)), window, cx);
+        });
+        self.pl2_slider.update(cx, |s, cx| {
+            s.set_value(SliderValue::Single(f32::from(pls.pl2)), window, cx);
+        });
+        self.pl4_slider.update(cx, |s, cx| {
+            s.set_value(SliderValue::Single(f32::from(pls.pl4)), window, cx);
+        });
     }
 }
 
 impl Render for MechrevoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::for_mode(self.store.theme_mode);
-        let active_tab = self.store.active_tab;
-        let view_entity = cx.entity().clone();
+        let host_entity = self.host.clone();
+        // 仅在非脏状态时先同步滑块位置，避免与下方 `store_ref` 不可变借用冲突。
+        {
+            let st = &self.host.read(cx).store;
+            if st.active_tab == NavTab::Performance
+                && !st.draft_pl_dirty
+                && let Some(pl) = st.draft_pl
+            {
+                let cur1 = self.pl1_slider.read(cx).value().end().round() as u8;
+                let cur2 = self.pl2_slider.read(cx).value().end().round() as u8;
+                let cur4 = self.pl4_slider.read(cx).value().end().round() as u8;
+                if (cur1, cur2, cur4) != (pl.pl1, pl.pl2, pl.pl4) {
+                    self.sync_pl_sliders(pl, window, cx);
+                }
+            }
+        }
+        let store_ref = &self.host.read(cx).store;
+        let palette = Palette::for_mode(store_ref.theme_mode);
+        let active_tab = store_ref.active_tab;
 
         // 1. 左侧固定 220px 侧栏
         let mut sidebar = div()
@@ -470,7 +639,7 @@ impl Render for MechrevoApp {
                 NavTab::BatteryKeyboard => IconName::BatteryCharging,
                 NavTab::Diagnostics => IconName::ShieldCheck,
             };
-            let ent = view_entity.clone();
+            let h = host_entity.clone();
             nav_group = nav_group.child(
                 div()
                     .id(("nav-tab", tab as usize))
@@ -493,11 +662,16 @@ impl Render for MechrevoApp {
                     })
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        ent.update(cx, |app, cx| {
-                            app.store.active_tab = tab;
-                            app.save_prefs();
+                        h.update(cx, |host, cx| {
+                            host.store.active_tab = tab;
+                            host.save_prefs();
                             if tab == NavTab::Diagnostics {
-                                app.worker.send(WorkerCmd::AuditReload(200));
+                                host.store.display_refresh =
+                                    display::query_display_refresh(host.store.is_mock);
+                                if !host.store.is_mock {
+                                    host.store.autostart_enabled = autostart::is_autostart_enabled();
+                                }
+                                host.worker.send(WorkerCmd::AuditReload(200));
                             }
                             cx.notify();
                         });
@@ -536,15 +710,22 @@ impl Render for MechrevoApp {
             );
         }
 
-        let pid_badge = self
-            .store
+        let pid_badge = store_ref
             .health
             .as_ref()
             .and_then(|h| h.project_id)
             .map(|v| format!("0x{v:02X}"))
             .unwrap_or_else(|| "--".to_string());
-        let mode_label = if self.store.is_mock { "Mock 演示" } else { "实机通道" };
-        let theme_ent = view_entity.clone();
+        let mode_label = if store_ref.is_mock { "Mock 演示" } else { "实机通道" };
+        let ro_caption = if store_ref.is_hard_read_only() {
+            "IOCTL 前硬只读"
+        } else if store_ref.is_read_only() {
+            "软件只读保护中"
+        } else {
+            "可写模式已解锁"
+        };
+        let is_dark = store_ref.theme_mode.is_dark();
+        let theme_h = host_entity.clone();
 
         sidebar = sidebar.child(nav_group).child(
             div()
@@ -587,34 +768,20 @@ impl Render for MechrevoApp {
                             div()
                                 .text_size(px(10.5))
                                 .text_color(palette.fg_subtle)
-                                .child(if self.store.is_hard_read_only() {
-                                    "IOCTL 前硬只读"
-                                } else if self.store.is_read_only() {
-                                    "软件只读保护中"
-                                } else {
-                                    "可写模式已解锁"
-                                }),
+                                .child(ro_caption),
                         ),
                 )
                 .child(
                     Button::new("theme-toggle")
                         .secondary()
                         .small()
-                        .icon(if self.store.theme_mode.is_dark() {
-                            IconName::Sun
-                        } else {
-                            IconName::Moon
-                        })
-                        .label(if self.store.theme_mode.is_dark() {
-                            "切换浅色主题"
-                        } else {
-                            "切换深色主题"
-                        })
+                        .icon(if is_dark { IconName::Sun } else { IconName::Moon })
+                        .label(if is_dark { "切换浅色主题" } else { "切换深色主题" })
                         .on_click(move |_, _, cx| {
-                            theme_ent.update(cx, |app, cx| {
-                                app.store.theme_mode = app.store.theme_mode.toggle();
-                                apply_to_gpui(app.store.theme_mode, cx);
-                                app.save_prefs();
+                            theme_h.update(cx, |host, cx| {
+                                host.store.theme_mode = host.store.theme_mode.toggle();
+                                apply_to_gpui(host.store.theme_mode, cx);
+                                host.save_prefs();
                                 cx.notify();
                             });
                         }),
@@ -622,17 +789,22 @@ impl Render for MechrevoApp {
         );
 
         // 2. 顶部 56px 标题栏
-        let wl_label = if self.store.is_hard_read_only() {
+        let is_ro = store_ref.is_read_only();
+        let wl_label = if store_ref.is_hard_read_only() {
             "硬只读"
-        } else if self.store.is_read_only() {
+        } else if is_ro {
             "只读锁定"
         } else {
             "已解锁"
         };
-        let fan_boost = self.store.state.as_ref().is_some_and(|s| s.fan_boost);
-        let can_write = self.store.can_write();
-        let wl_ent = view_entity.clone();
-        let boost_ent = view_entity.clone();
+        let fan_boost = store_ref.state.as_ref().is_some_and(|s| s.fan_boost);
+        let can_write = store_ref.can_write();
+        let boost_busy = store_ref.is_busy("fan_boost");
+        let last_clock = store_ref.last_updated_clock.clone();
+        let is_offline = store_ref.offline_error.is_some();
+        let wl_h = host_entity.clone();
+        let unlock_input = self.unlock_input.clone();
+        let boost_h = host_entity.clone();
 
         let topbar = div()
             .w_full()
@@ -682,30 +854,29 @@ impl Render for MechrevoApp {
                             .text_size(px(11.5))
                             .font_family(MONO_FONT_FAMILY)
                             .text_color(palette.fg_muted)
-                            .child(
-                                div().size(px(7.)).rounded(px(999.)).bg(
-                                    if self.store.offline_error.is_some() {
-                                        palette.danger
-                                    } else {
-                                        palette.success
-                                    },
-                                ),
-                            )
-                            .child(format!("实时 · {}", self.store.last_updated_clock)),
+                            .child(div().size(px(7.)).rounded(px(999.)).bg(if is_offline {
+                                palette.danger
+                            } else {
+                                palette.success
+                            }))
+                            .child(format!("实时 · {last_clock}")),
                     )
                     .child(
                         Button::new("topbar-wl")
                             .small()
                             .secondary()
-                            .icon(if self.store.is_read_only() {
+                            .icon(if is_ro {
                                 IconName::Lock
                             } else {
                                 IconName::LockOpen
                             })
                             .label(wl_label)
                             .on_click(move |_, window, cx| {
-                                wl_ent.update(cx, |app, cx| {
-                                    app.open_write_lock_dialog(window, cx);
+                                unlock_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+                                wl_h.update(cx, |host, cx| {
+                                    host.store.write_lock_dialog_open = true;
+                                    host.store.write_lock_error = None;
+                                    cx.notify();
                                 });
                             }),
                     )
@@ -717,10 +888,10 @@ impl Render for MechrevoApp {
                         }
                         .small()
                         .label(if fan_boost { "强冷运行中" } else { "强力冷却" })
-                        .disabled(!can_write || self.store.is_busy("fan_boost"))
+                        .disabled(!can_write || boost_busy)
                         .on_click(move |_, _, cx| {
-                            boost_ent.update(cx, |app, cx| {
-                                app.send_fan_boost(!fan_boost);
+                            boost_h.update(cx, |host, cx| {
+                                host.send_fan_boost(!fan_boost);
                                 cx.notify();
                             });
                         }),
@@ -728,16 +899,16 @@ impl Render for MechrevoApp {
             );
 
         // 3. 优先级横幅
-        let banner_ent = view_entity.clone();
-        let banner = render_banner(&self.store, &palette, move |act, cx| {
-            banner_ent.update(cx, |app, cx| match act {
+        let banner_h = host_entity.clone();
+        let banner = render_banner(store_ref, &palette, move |act, cx| {
+            banner_h.update(cx, |host, cx| match act {
                 BannerAction::OpenWriteLock => {
-                    app.store.write_lock_dialog_open = true;
-                    app.store.write_lock_error = None;
+                    host.store.write_lock_dialog_open = true;
+                    host.store.write_lock_error = None;
                     cx.notify();
                 }
                 BannerAction::Retry => {
-                    app.worker.send(WorkerCmd::RefreshNow {
+                    host.worker.send(WorkerCmd::RefreshNow {
                         include_state: true,
                         include_audit: false,
                     });
@@ -746,46 +917,37 @@ impl Render for MechrevoApp {
         });
 
         // 4. 当前活跃视图
-        let ent = view_entity.clone();
         let content = match active_tab {
-            NavTab::Overview => render_overview(&self.store, &palette, move |act, cx| {
-                ent.update(cx, |app, _cx| match act {
-                    OverviewAction::SetMode(m) => app.send_mode(m, None),
-                    OverviewAction::ToggleFanBoost => {
-                        let next = !app.store.state.as_ref().is_some_and(|s| s.fan_boost);
-                        app.send_fan_boost(next);
-                    }
-                });
-            }),
+            NavTab::Overview => {
+                let h = host_entity.clone();
+                render_overview(store_ref, &palette, move |act, cx| {
+                    h.update(cx, |host, _cx| match act {
+                        OverviewAction::SetMode(m) => host.send_mode(m, None),
+                        OverviewAction::ToggleFanBoost => {
+                            let next = !host.store.state.as_ref().is_some_and(|s| s.fan_boost);
+                            host.send_fan_boost(next);
+                        }
+                    });
+                })
+            }
             NavTab::Performance => {
-                // 仅在非脏状态时同步滑块位置，绝不打断用户拖拽。
-                if !self.store.draft_pl_dirty
-                    && let Some(pl) = self.store.draft_pl
-                {
-                    let cur1 = self.pl1_slider.read(cx).value().end().round() as u8;
-                    let cur2 = self.pl2_slider.read(cx).value().end().round() as u8;
-                    let cur4 = self.pl4_slider.read(cx).value().end().round() as u8;
-                    if (cur1, cur2, cur4) != (pl.pl1, pl.pl2, pl.pl4) {
-                        self.sync_pl_sliders(pl, window, cx);
-                    }
-                }
-                let ent_perf = view_entity.clone();
+                let h = host_entity.clone();
                 render_performance(
-                    &self.store,
+                    store_ref,
                     &self.pl1_slider,
                     &self.pl2_slider,
                     &self.pl4_slider,
                     &palette,
                     move |act, cx| {
-                        ent_perf.update(cx, |app, cx| match act {
+                        h.update(cx, |host, cx| match act {
                             PerfAction::SelectMode(PerfMode::Custom) => {
-                                if let Some(pl) = app.store.draft_pl {
-                                    app.send_mode(PerfMode::Custom, Some(pl));
+                                if let Some(pl) = host.store.draft_pl {
+                                    host.send_mode(PerfMode::Custom, Some(pl));
                                 }
                             }
-                            PerfAction::SelectMode(m) => app.send_mode(m, None),
+                            PerfAction::SelectMode(m) => host.send_mode(m, None),
                             PerfAction::AdjustPl { which, delta } => {
-                                let mut cur = app.store.draft_pl.unwrap_or(PowerLimits {
+                                let mut cur = host.store.draft_pl.unwrap_or(PowerLimits {
                                     pl1: 65,
                                     pl2: 65,
                                     pl4: 100,
@@ -795,17 +957,17 @@ impl Render for MechrevoApp {
                                     2 => cur.pl2 = (cur.pl2 as i16 + delta).clamp(15, 90) as u8,
                                     _ => cur.pl4 = (cur.pl4 as i16 + delta).clamp(15, 100) as u8,
                                 }
-                                app.store.draft_pl = Some(cur);
-                                app.store.draft_pl_dirty = true;
+                                host.store.draft_pl = Some(cur);
+                                host.store.draft_pl_dirty = true;
                                 cx.notify();
                             }
                             PerfAction::ApplyCustomPl => {
-                                if let Some(pl) = app.store.draft_pl {
-                                    app.send_mode(PerfMode::Custom, Some(pl));
+                                if let Some(pl) = host.store.draft_pl {
+                                    host.send_mode(PerfMode::Custom, Some(pl));
                                 }
                             }
                             PerfAction::DiscardPl => {
-                                app.store.discard_pl_draft();
+                                host.store.discard_pl_draft();
                                 cx.notify();
                             }
                         });
@@ -813,78 +975,83 @@ impl Render for MechrevoApp {
                 )
             }
             NavTab::FanCurve => {
-                let ent_act = view_entity.clone();
-                let ent_down = view_entity.clone();
-                let ent_move = view_entity.clone();
-                let ent_up = view_entity.clone();
+                let h_act = host_entity.clone();
+                let h_down = host_entity.clone();
+                let h_move = host_entity.clone();
+                let view_down = cx.entity().clone();
+                let view_move = cx.entity().clone();
+                let view_up = cx.entity().clone();
                 render_fan_curve(
-                    &self.store,
+                    store_ref,
                     &palette,
                     move |act, cx| {
-                        ent_act.update(cx, |app, cx| match act {
+                        h_act.update(cx, |host, cx| match act {
                             FanCurveAction::SwitchSide(side) => {
-                                app.store.draft_fan.side = side;
-                                app.store.draft_fan.selected_slot = None;
+                                host.store.draft_fan.side = side;
+                                host.store.draft_fan.selected_slot = None;
                                 cx.notify();
                             }
                             FanCurveAction::SelectRef(preset) => {
-                                app.store.draft_fan.ref_mode = preset;
+                                host.store.draft_fan.ref_mode = preset;
                                 cx.notify();
                             }
                             FanCurveAction::LoadRefIntoDraft => {
-                                let table = default_fan_table(app.store.draft_fan.ref_mode);
-                                app.store.draft_fan.apply_table(&table);
-                                app.store.push_toast(
+                                let table = default_fan_table(host.store.draft_fan.ref_mode);
+                                host.store.draft_fan.apply_table(&table);
+                                host.store.push_toast(
                                     ToastLevel::Info,
-                                    format!("已载入 {:?} 官方参考表到草稿", app.store.draft_fan.ref_mode),
+                                    format!(
+                                        "已载入 {:?} 官方参考表到草稿",
+                                        host.store.draft_fan.ref_mode
+                                    ),
                                 );
                                 cx.notify();
                             }
                             FanCurveAction::ToggleEnable(en) => {
-                                app.store.draft_fan.enable = en;
-                                app.store.draft_fan.dirty = true;
+                                host.store.draft_fan.enable = en;
+                                host.store.draft_fan.dirty = true;
                                 cx.notify();
                             }
                             FanCurveAction::SelectSlot(idx) => {
-                                app.store.draft_fan.selected_slot = Some(idx);
+                                host.store.draft_fan.selected_slot = Some(idx);
                                 cx.notify();
                             }
                             FanCurveAction::AdjustSlotDuty { idx, delta } => {
-                                let curve = app.store.draft_fan.active_curve_mut();
+                                let curve = host.store.draft_fan.active_curve_mut();
                                 let cur_t = f32::from(curve[idx].up_t);
                                 let cur_d = (curve[idx].duty as i16 + delta).clamp(0, 100) as f32;
                                 apply_drag_point(curve, idx, cur_t, cur_d);
-                                app.store.draft_fan.dirty = true;
+                                host.store.draft_fan.dirty = true;
                                 cx.notify();
                             }
                             FanCurveAction::ApplyCurve => {
-                                if !app.store.is_busy("set_fan_curve") {
-                                    app.store.busy_actions.insert("set_fan_curve");
-                                    app.worker.send(WorkerCmd::SetFanCurve {
-                                        cpu: app.store.draft_fan.cpu,
-                                        gpu: app.store.draft_fan.gpu,
-                                        enable: app.store.draft_fan.enable,
+                                if !host.store.is_busy("set_fan_curve") {
+                                    host.store.busy_actions.insert("set_fan_curve");
+                                    host.worker.send(WorkerCmd::SetFanCurve {
+                                        cpu: host.store.draft_fan.cpu,
+                                        gpu: host.store.draft_fan.gpu,
+                                        enable: host.store.draft_fan.enable,
                                     });
                                 }
                             }
                             FanCurveAction::DiscardDraft => {
-                                app.store.discard_fan_draft();
+                                host.store.discard_fan_draft();
                                 cx.notify();
                             }
                             FanCurveAction::ResetDefault => {
-                                if !app.store.is_busy("reset_fan_curve") {
-                                    app.store.busy_actions.insert("reset_fan_curve");
-                                    app.worker.send(WorkerCmd::ResetFanCurve(
-                                        app.store.draft_fan.ref_mode,
+                                if !host.store.is_busy("reset_fan_curve") {
+                                    host.store.busy_actions.insert("reset_fan_curve");
+                                    host.worker.send(WorkerCmd::ResetFanCurve(
+                                        host.store.draft_fan.ref_mode,
                                     ));
                                 }
                             }
                         });
                     },
                     move |pos: Point<Pixels>, bounds: Bounds<Pixels>, _w, cx| {
-                        ent_down.update(cx, |app, cx| {
-                            if !app.store.can_write() {
-                                return;
+                        let hit = h_down.update(cx, |host, cx| {
+                            if !host.store.can_write() {
+                                return None;
                             }
                             let c = CurveCoords::from_bounds(
                                 bounds.origin.x.into(),
@@ -892,21 +1059,22 @@ impl Render for MechrevoApp {
                                 bounds.size.width.into(),
                                 bounds.size.height.into(),
                             );
-                            let curve = app.store.draft_fan.active_curve();
-                            let hit = hit_test_point(curve, c, pos.x.into(), pos.y.into(), 14.0);
-                            app.dragging_fan_idx = hit;
-                            app.store.draft_fan.selected_slot = hit;
+                            let curve = host.store.draft_fan.active_curve();
+                            let found =
+                                hit_test_point(curve, c, pos.x.into(), pos.y.into(), 14.0);
+                            host.store.draft_fan.selected_slot = found;
                             cx.notify();
+                            found
                         });
+                        view_down.update(cx, |app, _| app.dragging_fan_idx = hit);
                     },
                     move |pos: Point<Pixels>, bounds: Bounds<Pixels>, _w, cx| {
-                        ent_move.update(cx, |app, cx| {
-                            let Some(idx) = app.dragging_fan_idx else {
-                                return;
-                            };
-                            if !app.store.can_write() {
-                                app.dragging_fan_idx = None;
-                                return;
+                        let Some(idx) = view_move.read(cx).dragging_fan_idx else {
+                            return;
+                        };
+                        let stop = h_move.update(cx, |host, cx| {
+                            if !host.store.can_write() {
+                                return true;
                             }
                             let c = CurveCoords::from_bounds(
                                 bounds.origin.x.into(),
@@ -916,55 +1084,90 @@ impl Render for MechrevoApp {
                             );
                             let temp = c.x_to_temp(pos.x.into());
                             let duty = c.y_to_duty(pos.y.into());
-                            apply_drag_point(app.store.draft_fan.active_curve_mut(), idx, temp, duty);
-                            app.store.draft_fan.dirty = true;
+                            apply_drag_point(host.store.draft_fan.active_curve_mut(), idx, temp, duty);
+                            host.store.draft_fan.dirty = true;
                             cx.notify();
+                            false
                         });
+                        if stop {
+                            view_move.update(cx, |app, _| app.dragging_fan_idx = None);
+                        }
                     },
                     move |_w, cx| {
-                        ent_up.update(cx, |app, _| {
-                            app.dragging_fan_idx = None;
-                        });
+                        view_up.update(cx, |app, _| app.dragging_fan_idx = None);
                     },
                 )
             }
             NavTab::BatteryKeyboard => {
-                let ent_bat = view_entity.clone();
-                render_battery_keyboard(&self.store, &palette, move |mode, cx| {
-                    ent_bat.update(cx, |app, _| {
-                        if !app.store.is_busy("battery_mode") {
-                            app.store.busy_actions.insert("battery_mode");
-                            app.worker.send(WorkerCmd::SetBatteryMode(mode));
+                let h = host_entity.clone();
+                render_battery_keyboard(store_ref, &palette, move |mode, cx| {
+                    h.update(cx, |host, _| {
+                        if !host.store.is_busy("battery_mode") {
+                            host.store.busy_actions.insert("battery_mode");
+                            host.worker.send(WorkerCmd::SetBatteryMode(mode));
                         }
                     });
                 })
             }
             NavTab::Diagnostics => {
-                let ent_diag = view_entity.clone();
-                render_diagnostics(&self.store, &palette, move |act, cx| {
-                    ent_diag.update(cx, |app, cx| match act {
+                let h = host_entity.clone();
+                render_diagnostics(store_ref, &palette, move |act, cx| {
+                    h.update(cx, |host, cx| match act {
                         DiagnosticsAction::OpenWriteLock => {
-                            app.store.write_lock_dialog_open = true;
-                            app.store.write_lock_error = None;
+                            host.store.write_lock_dialog_open = true;
+                            host.store.write_lock_error = None;
                             cx.notify();
                         }
                         DiagnosticsAction::RelockNow => {
-                            app.store.busy_actions.insert("write_lock");
-                            app.worker.send(WorkerCmd::SetWriteLock {
+                            host.store.busy_actions.insert("write_lock");
+                            host.worker.send(WorkerCmd::SetWriteLock {
                                 read_only: true,
                                 confirm: None,
                             });
                         }
                         DiagnosticsAction::RefreshAudit => {
-                            app.worker.send(WorkerCmd::AuditReload(200));
+                            host.worker.send(WorkerCmd::AuditReload(200));
                         }
                         DiagnosticsAction::SetFilter(f) => {
-                            app.store.audit_filter = f;
+                            host.store.audit_filter = f;
                             cx.notify();
                         }
                         DiagnosticsAction::ToggleMinimizeToTray(val) => {
-                            app.store.minimize_to_tray = val;
-                            app.save_prefs();
+                            host.store.minimize_to_tray = val;
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        DiagnosticsAction::ToggleAutostart(val) => {
+                            match autostart::set_autostart_enabled(val, host.store.is_mock) {
+                                Ok(new_val) => {
+                                    host.store.autostart_enabled = new_val;
+                                    host.store.push_toast(
+                                        ToastLevel::Success,
+                                        if new_val {
+                                            "已开启开机静默自启（硬只读 · --minimized）"
+                                        } else {
+                                            "已关闭开机静默自启"
+                                        },
+                                    );
+                                }
+                                Err(err) => {
+                                    host.store.push_toast(ToastLevel::Error, err);
+                                }
+                            }
+                            cx.notify();
+                        }
+                        DiagnosticsAction::SetRefreshRate(hz) => {
+                            host.apply_refresh_rate(hz, None);
+                            cx.notify();
+                        }
+                        DiagnosticsAction::ToggleAutoRefreshOnPower(val) => {
+                            host.store.auto_refresh_on_power = val;
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        DiagnosticsAction::ToggleSyncRefreshWithMode(val) => {
+                            host.store.sync_refresh_with_mode = val;
+                            host.save_prefs();
                             cx.notify();
                         }
                     });
@@ -973,48 +1176,51 @@ impl Render for MechrevoApp {
         };
 
         // 5. 写入锁模态弹窗 + Toast 栈
-        let ent_wl = view_entity.clone();
+        let wl_h = host_entity.clone();
+        let inp_for_confirm = self.unlock_input.clone();
         let dialog = render_write_lock_dialog(
-            &self.store,
+            store_ref,
             &self.unlock_input,
             &palette,
-            move |ev, _w, cx| {
-                ent_wl.update(cx, |app, cx| match ev {
-                    WriteLockDialogEvent::Close => {
-                        app.store.write_lock_dialog_open = false;
-                        app.store.write_lock_error = None;
+            move |ev, _w, cx| match ev {
+                WriteLockDialogEvent::Close => {
+                    wl_h.update(cx, |host, cx| {
+                        host.store.write_lock_dialog_open = false;
+                        host.store.write_lock_error = None;
                         cx.notify();
-                    }
-                    WriteLockDialogEvent::ConfirmUnlock => {
-                        let text = app.unlock_input.read(cx).value().to_string();
-                        app.store.busy_actions.insert("write_lock");
-                        app.worker.send(WorkerCmd::SetWriteLock {
+                    });
+                }
+                WriteLockDialogEvent::ConfirmUnlock => {
+                    let text = inp_for_confirm.read(cx).value().to_string();
+                    wl_h.update(cx, |host, _| {
+                        host.store.busy_actions.insert("write_lock");
+                        host.worker.send(WorkerCmd::SetWriteLock {
                             read_only: false,
                             confirm: Some(text.trim().to_string()),
                         });
-                    }
-                    WriteLockDialogEvent::LockNow => {
-                        app.store.busy_actions.insert("write_lock");
-                        app.worker.send(WorkerCmd::SetWriteLock {
+                    });
+                }
+                WriteLockDialogEvent::LockNow => {
+                    wl_h.update(cx, |host, cx| {
+                        host.store.busy_actions.insert("write_lock");
+                        host.worker.send(WorkerCmd::SetWriteLock {
                             read_only: true,
                             confirm: None,
                         });
-                        app.store.write_lock_dialog_open = false;
-                    }
-                });
+                        host.store.write_lock_dialog_open = false;
+                        cx.notify();
+                    });
+                }
             },
         );
 
-        let ent_toast = view_entity.clone();
-        let toasts = render_toasts(&self.store.toasts, &palette, move |id, cx| {
-            ent_toast.update(cx, |app, cx| {
-                app.store.dismiss_toast(id);
+        let toast_h = host_entity.clone();
+        let toasts = render_toasts(&store_ref.toasts, &palette, move |id, cx| {
+            toast_h.update(cx, |host, cx| {
+                host.store.dismiss_toast(id);
                 cx.notify();
             });
         });
-
-        // 避免 unused warning
-        let _ = (PresetMode::Gaming, FanSide::Cpu);
 
         div()
             .relative()
@@ -1050,36 +1256,3 @@ impl Render for MechrevoApp {
             .children(dialog)
     }
 }
-
-/// 隐藏或恢复本进程的主窗口（匹配标题与 PID，防误命中）。
-#[cfg(windows)]
-fn set_main_window_visible(show: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowThreadProcessId, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-        ShowWindow,
-    };
-    use windows::core::PCWSTR;
-
-    let title: Vec<u16> = format!("{WINDOW_TITLE}\0").encode_utf16().collect();
-    // SAFETY: `title` 为合法空终止 UTF-16 字符串，通过 PID 校验确保仅操作本进程主窗口。
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
-            if !hwnd.is_invalid() {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if pid == std::process::id() {
-                    if show {
-                        let _ = ShowWindow(hwnd, SW_RESTORE);
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                        let _ = SetForegroundWindow(hwnd);
-                    } else {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn set_main_window_visible(_show: bool) {}

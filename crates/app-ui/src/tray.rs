@@ -8,6 +8,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 pub enum TrayAction {
     ShowWindow,
     SetMode(PerfMode),
+    SetRefreshRate(u32),
     ToggleFanBoost,
     RelockReadOnly,
     Quit,
@@ -19,12 +20,18 @@ pub struct TrayController {
     id_office: MenuId,
     id_gaming: MenuId,
     id_turbo: MenuId,
+    id_hz_60: MenuId,
+    id_hz_120: MenuId,
+    id_hz_240: MenuId,
     id_boost: MenuId,
     id_relock: MenuId,
     id_quit: MenuId,
     item_office: MenuItem,
     item_gaming: MenuItem,
     item_turbo: MenuItem,
+    item_hz_60: CheckMenuItem,
+    item_hz_120: CheckMenuItem,
+    item_hz_240: CheckMenuItem,
     item_boost: CheckMenuItem,
     item_relock: MenuItem,
 }
@@ -41,6 +48,14 @@ impl TrayController {
             true,
             &[&item_office, &item_gaming, &item_turbo],
         )?;
+        let item_hz_60 = CheckMenuItem::new("60 Hz (省电)", true, false, None);
+        let item_hz_120 = CheckMenuItem::new("120 Hz (均衡)", true, false, None);
+        let item_hz_240 = CheckMenuItem::new("240 Hz (流畅)", true, false, None);
+        let hz_menu = Submenu::with_items(
+            "刷新率",
+            true,
+            &[&item_hz_60, &item_hz_120, &item_hz_240],
+        )?;
         let item_boost = CheckMenuItem::new("一键强冷", false, false, None);
         let item_relock = MenuItem::new("重新锁定只读", false, None);
         let item_quit = MenuItem::new("退出程序", true, None);
@@ -48,6 +63,7 @@ impl TrayController {
         menu.append(&item_show)?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&mode_menu)?;
+        menu.append(&hz_menu)?;
         menu.append(&item_boost)?;
         menu.append(&item_relock)?;
         menu.append(&PredefinedMenuItem::separator())?;
@@ -68,12 +84,18 @@ impl TrayController {
             id_office: item_office.id().clone(),
             id_gaming: item_gaming.id().clone(),
             id_turbo: item_turbo.id().clone(),
+            id_hz_60: item_hz_60.id().clone(),
+            id_hz_120: item_hz_120.id().clone(),
+            id_hz_240: item_hz_240.id().clone(),
             id_boost: item_boost.id().clone(),
             id_relock: item_relock.id().clone(),
             id_quit: item_quit.id().clone(),
             item_office,
             item_gaming,
             item_turbo,
+            item_hz_60,
+            item_hz_120,
+            item_hz_240,
             item_boost,
             item_relock,
         })
@@ -106,6 +128,12 @@ impl TrayController {
                 actions.push(TrayAction::SetMode(PerfMode::Gaming));
             } else if id == self.id_turbo {
                 actions.push(TrayAction::SetMode(PerfMode::Turbo));
+            } else if id == self.id_hz_60 {
+                actions.push(TrayAction::SetRefreshRate(60));
+            } else if id == self.id_hz_120 {
+                actions.push(TrayAction::SetRefreshRate(120));
+            } else if id == self.id_hz_240 {
+                actions.push(TrayAction::SetRefreshRate(240));
             } else if id == self.id_boost {
                 actions.push(TrayAction::ToggleFanBoost);
             } else if id == self.id_relock {
@@ -117,11 +145,25 @@ impl TrayController {
         actions
     }
 
-    /// 同步菜单启用状态、强冷勾选与悬停 Tooltip。
-    pub fn sync_state(&self, can_write: bool, read_only: bool, fan_boost: bool, tooltip: &str) {
+    /// 同步菜单启用状态、强冷勾选、刷新率勾选与悬停 Tooltip。
+    pub fn sync_state(
+        &self,
+        can_write: bool,
+        read_only: bool,
+        fan_boost: bool,
+        current_hz: u32,
+        supported_hz: &[u32],
+        tooltip: &str,
+    ) {
         self.item_office.set_enabled(can_write);
         self.item_gaming.set_enabled(can_write);
         self.item_turbo.set_enabled(can_write);
+        self.item_hz_60.set_enabled(supported_hz.contains(&60));
+        self.item_hz_60.set_checked(current_hz == 60);
+        self.item_hz_120.set_enabled(supported_hz.contains(&120));
+        self.item_hz_120.set_checked(current_hz == 120);
+        self.item_hz_240.set_enabled(supported_hz.contains(&240));
+        self.item_hz_240.set_checked(current_hz == 240);
         self.item_boost.set_enabled(can_write);
         self.item_boost.set_checked(fan_boost);
         self.item_relock.set_enabled(!read_only);

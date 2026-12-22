@@ -3,7 +3,8 @@
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit_assets::IconName;
 use hw_core::{AuditStatus, HotkeyStatus};
 
 use crate::components::{BadgeTone, protocol_badge};
@@ -16,6 +17,10 @@ pub enum DiagnosticsAction {
     RefreshAudit,
     SetFilter(AuditFilter),
     ToggleMinimizeToTray(bool),
+    ToggleAutostart(bool),
+    SetRefreshRate(u32),
+    ToggleAutoRefreshOnPower(bool),
+    ToggleSyncRefreshWithMode(bool),
 }
 
 pub fn render_diagnostics<F>(store: &AppStore, palette: &Palette, on_action: F) -> AnyElement
@@ -49,6 +54,9 @@ where
     let open_cb = on_action.clone();
     let lock_cb = on_action.clone();
     let tray_cb = on_action.clone();
+    let auto_cb = on_action.clone();
+    let power_hz_cb = on_action.clone();
+    let mode_hz_cb = on_action.clone();
 
     let status_card = div()
         .flex_1()
@@ -160,13 +168,130 @@ where
         .child(
             div()
                 .pt(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
                 .child(
                     Switch::new("diag-tray-switch")
                         .checked(store.minimize_to_tray)
-                        .label("关闭窗口时最小化到系统托盘（降频 5s 轮询）")
+                        .label("关闭窗口时销毁界面入托盘（降频 5s 轮询）")
                         .on_change(move |checked, _, cx| {
                             tray_cb(DiagnosticsAction::ToggleMinimizeToTray(*checked), cx);
                         }),
+                )
+                .child(
+                    Switch::new("diag-autostart-switch")
+                        .checked(store.autostart_enabled)
+                        .label("开机静默自启（最小化至托盘 · 硬只读）")
+                        .on_change(move |checked, _, cx| {
+                            auto_cb(DiagnosticsAction::ToggleAutostart(*checked), cx);
+                        }),
+                ),
+        );
+
+    // 显示刷新率管理卡片（纯 Win32 GDI API，零 EC 风险）
+    let dr = &store.display_refresh;
+    let res_label = if dr.width > 0 && dr.height > 0 {
+        format!("{}×{} @ {} Hz", dr.width, dr.height, dr.current_hz)
+    } else {
+        "未检测到主显示器".to_string()
+    };
+    let mut hz_buttons = div().flex().items_center().gap(px(8.));
+    for hz in dr.quick_presets() {
+        let is_cur = dr.current_hz == hz;
+        let cb = on_action.clone();
+        hz_buttons = hz_buttons.child(
+            if is_cur {
+                Button::new(("diag-hz", hz as usize)).primary()
+            } else {
+                Button::new(("diag-hz", hz as usize)).secondary()
+            }
+            .small()
+            .label(format!("{hz} Hz"))
+            .on_click(move |_, _, cx| cb(DiagnosticsAction::SetRefreshRate(hz), cx)),
+        );
+    }
+
+    let display_card = div()
+        .w_full()
+        .p(px(18.))
+        .rounded(px(12.))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(IconName::Monitor)
+                                .size(px(17.))
+                                .text_color(palette.accent),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.fg)
+                                .child("显示刷新率管理"),
+                        )
+                        .child(protocol_badge("纯 Win32 · 零 EC 风险", BadgeTone::Success, palette)),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(12.5))
+                        .text_color(palette.fg_muted)
+                        .child(res_label),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .child(hz_buttons)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(16.))
+                        .child(
+                            Switch::new("diag-auto-hz-power")
+                                .checked(store.auto_refresh_on_power)
+                                .label(format!(
+                                    "插电/电池自动切换（AC {} / DC {} Hz）",
+                                    store.ac_refresh_hz, store.dc_refresh_hz
+                                ))
+                                .on_change(move |checked, _, cx| {
+                                    power_hz_cb(
+                                        DiagnosticsAction::ToggleAutoRefreshOnPower(*checked),
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .child(
+                            Switch::new("diag-sync-hz-mode")
+                                .checked(store.sync_refresh_with_mode)
+                                .label("随性能模式联动刷新率")
+                                .on_change(move |checked, _, cx| {
+                                    mode_hz_cb(
+                                        DiagnosticsAction::ToggleSyncRefreshWithMode(*checked),
+                                        cx,
+                                    );
+                                }),
+                        ),
                 ),
         );
 
@@ -350,6 +475,7 @@ where
         .flex_col()
         .gap(px(16.))
         .child(div().flex().gap(px(16.)).child(status_card).child(hotkey_card))
+        .child(display_card)
         .child(matrix)
         .child(audit_card)
         .into_any_element()
