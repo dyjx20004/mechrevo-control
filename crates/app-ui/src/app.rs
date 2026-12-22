@@ -1460,6 +1460,13 @@ impl Render for MechrevoApp {
                             host.save_prefs();
                             cx.notify();
                         }
+                        SettingsAction::CreateDesktopShortcut(allow_write) => {
+                            match autostart::create_desktop_shortcut(allow_write, host.store.is_mock) {
+                                Ok(msg) => host.store.push_toast(ToastLevel::Success, msg),
+                                Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                            }
+                            cx.notify();
+                        }
                         SettingsAction::ToggleAdvancedDiag => {
                             host.store.advanced_diag_open = !host.store.advanced_diag_open;
                             if host.store.advanced_diag_open {

@@ -21,6 +21,7 @@ pub enum SettingsAction {
     ToggleMinimizeToTray(bool),
     ToggleQuickUnlock(bool),
     ToggleGeekMode(bool),
+    CreateDesktopShortcut(bool),
     ToggleAdvancedDiag,
     OpenWriteLock,
     RelockNow,
@@ -148,6 +149,8 @@ where
     let tray_cb = on_action.clone();
     let quick_cb = on_action.clone();
     let geek_cb = on_action.clone();
+    let sc_ro_cb = on_action.clone();
+    let sc_rw_cb = on_action.clone();
     let open_wl_cb = on_action.clone();
 
     // 3 列界面皮肤预览卡
@@ -353,6 +356,47 @@ where
                 .on_change(move |checked, _, cx| {
                     geek_cb(SettingsAction::ToggleGeekMode(*checked), cx);
                 }),
+        )
+        .child(
+            div()
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(palette.border.opacity(0.65))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(palette.fg)
+                        .child("桌面快捷方式"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("set-sc-ro")
+                                .xsmall()
+                                .secondary()
+                                .label("创建只读快捷方式")
+                                .on_click(move |_, _, cx| {
+                                    sc_ro_cb(SettingsAction::CreateDesktopShortcut(false), cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("set-sc-rw")
+                                .xsmall()
+                                .outline()
+                                .label("创建可写快捷方式 (--allow-write)")
+                                .on_click(move |_, _, cx| {
+                                    sc_rw_cb(SettingsAction::CreateDesktopShortcut(true), cx)
+                                }),
+                        ),
+                ),
         );
 
     // ------------------------------------------------------------------

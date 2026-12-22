@@ -1,0 +1,28 @@
+#include <winver.h>
+
+1 ICON "@ICON@"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @FILEVERSION@
+PRODUCTVERSION @FILEVERSION@
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "mechrevo-control"
+      VALUE "FileDescription", "MECHREVO GM5HG0A Control Center"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "InternalName", "mechrevo-control"
+      VALUE "OriginalFilename", "mechrevo-control.exe"
+      VALUE "ProductName", "GM5HG0A Control"
+      VALUE "ProductVersion", "@VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

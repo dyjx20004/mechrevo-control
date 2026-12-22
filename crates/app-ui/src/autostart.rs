@@ -12,6 +12,70 @@ pub fn build_autostart_command(exe_path: &Path) -> String {
     format!("\"{}\" --minimized", exe_path.display())
 }
 
+/// 构造桌面快捷方式参数（默认安全只读为空参数，显式可写时传 `--allow-write`）。
+pub fn build_shortcut_args(allow_write: bool) -> &'static str {
+    if allow_write { "--allow-write" } else { "" }
+}
+
+/// 在当前用户桌面创建 `翼龙控制台.lnk` 快捷方式，复用 exe 内嵌资源 ID 1 图标。
+pub fn create_desktop_shortcut(allow_write: bool, is_mock: bool) -> Result<String, String> {
+    if is_mock {
+        let mode = if allow_write { "可写" } else { "只读" };
+        return Ok(format!("Mock 模式：已模拟创建桌面快捷方式（{mode}）"));
+    }
+    create_desktop_shortcut_os(allow_write)
+}
+
+#[cfg(windows)]
+fn create_desktop_shortcut_os(allow_write: bool) -> Result<String, String> {
+    use std::process::Command;
+
+    let exe = std::env::current_exe().map_err(|e| format!("获取可执行文件路径失败: {e}"))?;
+    let exe_str = exe.display().to_string().replace('\'', "''");
+    let work_dir = exe
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
+        .replace('\'', "''");
+    let args = build_shortcut_args(allow_write);
+    let script = format!(
+        "$desktop = [Environment]::GetFolderPath('Desktop'); \
+         $lnkPath = Join-Path $desktop '翼龙控制台.lnk'; \
+         $ws = New-Object -ComObject WScript.Shell; \
+         $s = $ws.CreateShortcut($lnkPath); \
+         $s.TargetPath = '{exe_str}'; \
+         $s.Arguments = '{args}'; \
+         $s.WorkingDirectory = '{work_dir}'; \
+         $s.IconLocation = '{exe_str},0'; \
+         $s.Description = 'MECHREVO GM5HG0A 翼龙控制台'; \
+         $s.Save(); \
+         Write-Output $lnkPath"
+    );
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .output()
+        .map_err(|e| format!("启动快捷方式创建进程失败: {e}"))?;
+
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let mode_label = if allow_write {
+            "可写模式 --allow-write"
+        } else {
+            "安全只读模式"
+        };
+        Ok(format!("已创建桌面快捷方式（{mode_label}）: {path}"))
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!("创建桌面快捷方式失败: {stderr}"))
+    }
+}
+
+#[cfg(not(windows))]
+fn create_desktop_shortcut_os(_allow_write: bool) -> Result<String, String> {
+    Err("仅支持在 Windows 上创建桌面快捷方式".to_string())
+}
+
 #[cfg(windows)]
 pub fn is_autostart_enabled() -> bool {
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -135,5 +199,13 @@ mod tests {
         let cmd = build_autostart_command(&p);
         assert_eq!(cmd, "\"D:\\tools\\mechrevo-control.exe\" --minimized");
         assert!(!cmd.contains("--allow-write"));
+    }
+
+    #[test]
+    fn desktop_shortcut_args_and_mock_work() {
+        assert_eq!(build_shortcut_args(false), "");
+        assert_eq!(build_shortcut_args(true), "--allow-write");
+        assert!(create_desktop_shortcut(false, true).unwrap().contains("只读"));
+        assert!(create_desktop_shortcut(true, true).unwrap().contains("可写"));
     }
 }
