@@ -29,7 +29,10 @@ pub use registers::{
     BatteryMode, DualFanTable, EcWriteStep, FanCurve, FanPoint, PerfMode, PowerLimits, PresetMode,
     ProtocolStatus, RgbColor, combine_le_u16, decode_sbs_temp_c,
 };
-pub use sys::{BatteryStatus, MemoryInfo, OEM_CONFLICT_PROCESS_NAMES, PowerStatus, SystemReader};
+pub use sys::{
+    BatteryDeepInfo, BatteryStatus, DiskTelemetry, MemoryInfo, OEM_CONFLICT_PROCESS_NAMES,
+    PowerStatus, SystemHardwareInfo, SystemReader,
+};
 pub use telemetry::{
     DeviceState, HealthSnapshot, KeyboardState, ProtocolVerification, TelemetryService,
     TelemetrySnapshot,

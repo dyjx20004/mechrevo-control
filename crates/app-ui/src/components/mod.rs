@@ -1,6 +1,7 @@
 pub mod banner;
 pub mod fan_curve_canvas;
 pub mod kpi_card;
+pub mod osd;
 pub mod sparkline;
 pub mod toast;
 pub mod write_lock_dialog;

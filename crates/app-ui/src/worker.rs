@@ -13,7 +13,7 @@ use hw_core::registers::{BatteryMode, FanCurve, PerfMode, PowerLimits, PresetMod
 use hw_core::{
     AuditEntry, BatteryModeResult, CoreResult, DeviceState, FanBoostResult, FanCurveResult,
     HardwareController, HealthSnapshot, HotkeyEvent, HotkeyListener, HotkeyStatus, ModeResult,
-    ResetCurveResult, SafetyGuard, TelemetryService, TelemetrySnapshot,
+    ResetCurveResult, SafetyGuard, SystemHardwareInfo, TelemetryService, TelemetrySnapshot,
 };
 
 pub const POLL_FOREGROUND: Duration = Duration::from_millis(1500);
@@ -62,6 +62,7 @@ pub enum WorkerEvent {
     TelemetryUpdated(TelemetrySnapshot),
     StateUpdated(DeviceState),
     HealthUpdated(HealthSnapshot),
+    HardwareInfoLoaded(SystemHardwareInfo),
     AuditUpdated(Vec<AuditEntry>),
     OfflineError(String),
     CommandFinished {
@@ -164,7 +165,8 @@ fn run_worker_loop(
     let mut poll_interval = POLL_FOREGROUND;
     let mut next_poll = Instant::now();
 
-    // 启动首轮立刻拉取完整快照（health + telemetry + state + audit）。
+    // 启动首轮立刻拉取静态硬件画像与完整快照（health + telemetry + state + audit）。
+    let _ = event_tx.send(WorkerEvent::HardwareInfoLoaded(telemetry.hardware_info()));
     send_health(&event_tx, &telemetry, &guard);
     send_telemetry(&event_tx, &telemetry);
     send_state(&event_tx, &telemetry, &guard);

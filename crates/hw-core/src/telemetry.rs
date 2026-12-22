@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::ec_bus::EcBus;
@@ -24,7 +25,9 @@ use crate::registers::{
     RAMFAN1P5_SUPPORT_MASK, RgbColor, combine_le_u16, combine_rpm, decode_fan_curve_from_ec,
     decode_sbs_temp_c, default_fan_table, default_power_limits,
 };
-use crate::sys::{BatteryStatus, MemoryInfo, SystemReader};
+use crate::sys::{
+    BatteryDeepInfo, BatteryStatus, DiskTelemetry, MemoryInfo, SystemHardwareInfo, SystemReader,
+};
 
 pub const TELEMETRY_ADDRS: &[u16] = &[
     ADDR_PROJECT_ID,
@@ -198,6 +201,8 @@ pub struct TelemetrySnapshot {
     pub timestamp: String,
     pub bus_mode: String,
     pub cpu_temp: u8,
+    pub cpu_temp_c: Option<f64>,
+    pub ec_cpu_temp_candidate: u8,
     pub cpu_temp_verified: bool,
     pub cpu_temp_source: String,
     pub cpu_usage: f64,
@@ -211,8 +216,10 @@ pub struct TelemetrySnapshot {
     pub gpu_fan_rpm: u16,
     pub memory: MemoryInfo,
     pub battery: BatteryStatus,
+    pub battery_deep: BatteryDeepInfo,
     pub battery_ec_temp_c: Option<f64>,
     pub battery_cycle_count: Option<u16>,
+    pub disks: Vec<DiskTelemetry>,
     pub ec_gpu_temp_candidate: u8,
 }
 
@@ -256,7 +263,10 @@ pub struct TelemetryService {
     bus: Arc<dyn EcBus>,
     nvml: Option<Arc<dyn GpuTelemetrySource>>,
     sys_reader: Arc<SystemReader>,
+    disk_cache: Mutex<Option<(Instant, Vec<DiskTelemetry>)>>,
 }
+
+const DISK_POLL_INTERVAL: Duration = Duration::from_secs(10);
 
 impl TelemetryService {
     pub fn new(
@@ -268,7 +278,50 @@ impl TelemetryService {
             bus,
             nvml,
             sys_reader,
+            disk_cache: Mutex::new(None),
         }
+    }
+
+    /// 获取静态系统硬件画像（Mock 模式返回 GM5HG0A 默认参考信息）。
+    pub fn hardware_info(&self) -> SystemHardwareInfo {
+        if self.bus.is_mock() {
+            return SystemHardwareInfo {
+                manufacturer: "MECHREVO".to_string(),
+                product_name: "Yilong15Pro (GM5HG0A Mock)".to_string(),
+                baseboard: "GM5HG0A".to_string(),
+                bios_version: "N.1.14MRO00".to_string(),
+                bios_date: "04/18/2024".to_string(),
+                cpu_name: "AMD Ryzen 7 8845H w/ Radeon 780M Graphics".to_string(),
+                cpu_base_mhz: Some(3801),
+            };
+        }
+        self.sys_reader.hardware_info()
+    }
+
+    fn read_disks_cached(&self) -> Vec<DiskTelemetry> {
+        if self.bus.is_mock() {
+            return vec![
+                DiskTelemetry {
+                    index: 0,
+                    model: "Mock NVMe SSD 1TB".to_string(),
+                    temperature_c: Some(40),
+                },
+                DiskTelemetry {
+                    index: 1,
+                    model: "Mock NVMe SSD 2TB".to_string(),
+                    temperature_c: None,
+                },
+            ];
+        }
+        let mut cache = self.disk_cache.lock();
+        if let Some((ts, ref cached)) = *cache
+            && ts.elapsed() < DISK_POLL_INTERVAL
+        {
+            return cached.clone();
+        }
+        let fresh = self.sys_reader.disk_telemetry();
+        *cache = Some((Instant::now(), fresh.clone()));
+        fresh
     }
 
     pub fn get_health(&self, guard: &SafetyGuard) -> HealthSnapshot {
@@ -329,12 +382,46 @@ impl TelemetryService {
             ),
         };
 
+        let (cpu_temp, cpu_temp_c, cpu_temp_verified, cpu_temp_source) = if !self.bus.is_mock()
+            && let Some(c) = self.sys_reader.cpu_thermal_zone_temp_c()
+        {
+            (
+                c.round().clamp(0.0, 255.0) as u8,
+                Some(c),
+                true,
+                "pdh:thermal_zone".to_string(),
+            )
+        } else {
+            (
+                cpu_candidate,
+                Some(f64::from(cpu_candidate)),
+                false,
+                "ec_candidate:0x043E".to_string(),
+            )
+        };
+
+        let battery_deep = if self.bus.is_mock() {
+            BatteryDeepInfo {
+                designed_capacity_mwh: Some(80_080),
+                full_charged_capacity_mwh: Some(77_200),
+                health_percent: Some(96.4),
+                voltage_mv: Some(17_120),
+                rate_mw: Some(0),
+            }
+        } else {
+            self.sys_reader.battery_deep_info()
+        };
+
+        let disks = self.read_disks_cached();
+
         Ok(TelemetrySnapshot {
             timestamp: now_iso_utc(),
             bus_mode: self.bus.mode_name().to_string(),
-            cpu_temp: cpu_candidate,
-            cpu_temp_verified: false,
-            cpu_temp_source: "ec_candidate:0x043E".to_string(),
+            cpu_temp,
+            cpu_temp_c,
+            ec_cpu_temp_candidate: cpu_candidate,
+            cpu_temp_verified,
+            cpu_temp_source,
             cpu_usage: self.sys_reader.cpu_usage(),
             cpu_logical_cores: self.sys_reader.logical_cpus(),
             gpu_temp,
@@ -348,6 +435,7 @@ impl TelemetryService {
             battery: self
                 .sys_reader
                 .battery_status(Some(ec[&ADDR_BATTERY_RSOC])),
+            battery_deep,
             battery_ec_temp_c: decode_sbs_temp_c(
                 ec[&ADDR_BATTERY_TEMP],
                 ec[&ADDR_BATTERY_TEMP_HI],
@@ -359,6 +447,7 @@ impl TelemetryService {
                 );
                 (c != u16::MAX).then_some(c)
             },
+            disks,
             ec_gpu_temp_candidate: gpu_candidate,
         })
     }

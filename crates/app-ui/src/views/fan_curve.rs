@@ -298,7 +298,11 @@ where
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.fg)
-                        .child("16 档明细 (0x0F00–0x0F5F)"),
+                        .child(if store.geek_mode {
+                            "16 档明细 (0x0F00–0x0F5F)"
+                        } else {
+                            "16 档转速明细"
+                        }),
                 ),
         )
         .child(
@@ -365,7 +369,7 @@ where
                                 .ghost()
                                 .xsmall()
                                 .label("-")
-                                .disabled(!can_write || unused || pt.duty == 0)
+                                .disabled(unused || pt.duty == 0)
                                 .on_click(move |_, _, cx| {
                                     dec_cb(FanCurveAction::AdjustSlotDuty { idx: i, delta: -5 }, cx)
                                 }),
@@ -375,7 +379,7 @@ where
                                 .ghost()
                                 .xsmall()
                                 .label("+")
-                                .disabled(!can_write || unused || pt.duty >= 100)
+                                .disabled(unused || pt.duty >= 100)
                                 .on_click(move |_, _, cx| {
                                     inc_cb(FanCurveAction::AdjustSlotDuty { idx: i, delta: 5 }, cx)
                                 }),

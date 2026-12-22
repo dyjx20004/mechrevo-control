@@ -4,9 +4,12 @@
 
 mod app;
 mod autostart;
+mod color_profile;
 mod components;
+mod dgpu;
 mod display;
 mod mock_gpu;
+mod profiles;
 mod state;
 mod theme;
 mod tray;
@@ -35,6 +38,7 @@ gpui_kit_assets::icon_assets!(
         BatteryMedium,
         Check,
         ChevronDown,
+        ChevronLeft,
         ChevronRight,
         CircleAlert,
         CircleCheck,
@@ -45,8 +49,11 @@ gpui_kit_assets::icon_assets!(
         Eye,
         EyeOff,
         Fan,
+        Gauge,
+        HardDrive,
         Info,
         Keyboard,
+        Layers,
         LayoutDashboard,
         Leaf,
         Loader,
@@ -56,12 +63,19 @@ gpui_kit_assets::icon_assets!(
         MemoryStick,
         Monitor,
         Moon,
+        Palette,
         Power,
         RefreshCw,
+        RotateCw,
         Settings2,
         ShieldCheck,
+        SlidersHorizontal,
+        Sparkles,
         Sun,
+        Terminal,
+        Thermometer,
         TriangleAlert,
+        Wrench,
         Zap,
     ]
 );

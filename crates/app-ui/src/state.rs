@@ -9,11 +9,14 @@ use hw_core::registers::{
 };
 use hw_core::{
     AuditEntry, AuditStatus, DeviceState, HealthSnapshot, HotkeyEvent, HotkeyStatus,
-    TelemetrySnapshot,
+    SystemHardwareInfo, TelemetrySnapshot,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::color_profile::ColorProfileState;
+use crate::components::osd::OsdState;
 use crate::display::DisplayRefreshState;
+use crate::profiles::UserProfile;
 use crate::theme::UiThemeMode;
 
 pub const HISTORY_CAPACITY: usize = 60;
@@ -24,38 +27,65 @@ pub const TOAST_TTL: Duration = Duration::from_secs(4);
 pub enum NavTab {
     #[default]
     Overview,
+    #[serde(alias = "fan_curve")]
     Performance,
-    FanCurve,
-    BatteryKeyboard,
-    Diagnostics,
+    DisplayGpu,
+    KeyboardQuick,
+    #[serde(alias = "battery_keyboard")]
+    BatteryPower,
+    #[serde(alias = "diagnostics")]
+    Settings,
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 5] = [
+    pub const ALL: [NavTab; 6] = [
         NavTab::Overview,
         NavTab::Performance,
-        NavTab::FanCurve,
-        NavTab::BatteryKeyboard,
-        NavTab::Diagnostics,
+        NavTab::DisplayGpu,
+        NavTab::KeyboardQuick,
+        NavTab::BatteryPower,
+        NavTab::Settings,
     ];
 
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Overview => "总览仪表盘",
-            Self::Performance => "性能与功耗",
-            Self::FanCurve => "风扇曲线",
-            Self::BatteryKeyboard => "电池与键盘",
-            Self::Diagnostics => "状态与审计",
+            Self::Overview => "总览",
+            Self::Performance => "性能与散热",
+            Self::DisplayGpu => "显示与显卡",
+            Self::KeyboardQuick => "键盘与热键",
+            Self::BatteryPower => "电池与电源",
+            Self::Settings => "系统与设置",
         }
     }
 
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Overview => "GM5HG0A 实时遥测与快捷控制",
-            Self::Performance => "性能模式切换与 Custom 功耗墙配置",
-            Self::FanCurve => "RamFan1p5 16 档双风扇曲线编辑",
-            Self::BatteryKeyboard => "电池充电保护策略与键盘协议只读检查",
-            Self::Diagnostics => "协议核实矩阵、写入锁与操作审计日志",
+            Self::Overview => "实时性能监控、模式切换与场景速控",
+            Self::Performance => "四档性能模式、CPU 功耗墙、16 档风扇曲线与场景方案",
+            Self::DisplayGpu => "刷新率切换、原厂色彩校色与独显休眠管理",
+            Self::KeyboardQuick => "单区键盘背光状态、WMI 快捷键与 OSD 轻提示",
+            Self::BatteryPower => "电池深度健康指标与充电保护策略",
+            Self::Settings => "设备硬件画像、应用偏好、安全解锁与高级诊断",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PerfSubTab {
+    #[default]
+    ModesAndPower,
+    FanCurve,
+    Profiles,
+}
+
+impl PerfSubTab {
+    pub const ALL: [PerfSubTab; 3] = [Self::ModesAndPower, Self::FanCurve, Self::Profiles];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ModesAndPower => "模式与功耗墙",
+            Self::FanCurve => "16 档风扇曲线",
+            Self::Profiles => "场景方案",
         }
     }
 }
@@ -261,6 +291,19 @@ pub struct AppStore {
     pub dc_refresh_hz: u32,
     pub sync_refresh_with_mode: bool,
     pub autostart_enabled: bool,
+
+    pub perf_subtab: PerfSubTab,
+    pub geek_mode: bool,
+    pub osd_enabled: bool,
+    pub quick_unlock_mode: bool,
+    pub manual_unlock_shown: bool,
+    pub advanced_diag_open: bool,
+
+    pub hardware_info: SystemHardwareInfo,
+    pub color_profile: ColorProfileState,
+    pub profiles: Vec<UserProfile>,
+    pub dgpu_cycling: bool,
+    pub osd: Option<OsdState>,
 }
 
 impl AppStore {
@@ -311,6 +354,17 @@ impl AppStore {
             dc_refresh_hz: 60,
             sync_refresh_with_mode: false,
             autostart_enabled: false,
+            perf_subtab: PerfSubTab::ModesAndPower,
+            geek_mode: false,
+            osd_enabled: true,
+            quick_unlock_mode: true,
+            manual_unlock_shown: false,
+            advanced_diag_open: false,
+            hardware_info: SystemHardwareInfo::default(),
+            color_profile: ColorProfileState::default(),
+            profiles: crate::profiles::default_profiles(),
+            dgpu_cycling: false,
+            osd: None,
         }
     }
 
@@ -414,7 +468,13 @@ impl AppStore {
         let now = Instant::now();
         let before = self.toasts.len();
         self.toasts.retain(|t| now.duration_since(t.created_at) < TOAST_TTL);
-        self.toasts.len() != before
+        let osd_expired = if self.osd.as_ref().is_some_and(|o| o.is_expired()) {
+            self.osd = None;
+            true
+        } else {
+            false
+        };
+        self.toasts.len() != before || osd_expired
     }
 
     pub fn filtered_audit(&self) -> Vec<&AuditEntry> {
@@ -595,6 +655,16 @@ mod tests {
     }
 
     #[test]
+    fn nav_tab_aliases_support_legacy_ui_json() {
+        let a: NavTab = serde_json::from_str("\"fan_curve\"").unwrap();
+        let b: NavTab = serde_json::from_str("\"battery_keyboard\"").unwrap();
+        let c: NavTab = serde_json::from_str("\"diagnostics\"").unwrap();
+        assert_eq!(a, NavTab::Performance);
+        assert_eq!(b, NavTab::BatteryPower);
+        assert_eq!(c, NavTab::Settings);
+    }
+
+    #[test]
     fn history_ring_caps_at_60_samples() {
         let mut hist = TelemetryHistory::default();
         for i in 0..80 {
@@ -602,6 +672,8 @@ mod tests {
                 timestamp: "2026-12-22T06:00:00Z".to_string(),
                 bus_mode: "mock".to_string(),
                 cpu_temp: 40,
+                cpu_temp_c: Some(40.0),
+                ec_cpu_temp_candidate: 40,
                 cpu_temp_verified: false,
                 cpu_temp_source: "ec".to_string(),
                 cpu_usage: f64::from(i),
@@ -627,8 +699,10 @@ mod tests {
                     battery_flag: None,
                     battery_life_time_s: None,
                 },
+                battery_deep: hw_core::BatteryDeepInfo::default(),
                 battery_ec_temp_c: Some(28.9),
                 battery_cycle_count: Some(14),
+                disks: Vec::new(),
                 ec_gpu_temp_candidate: 45,
             };
             snap.nvml.power_w = Some(12.5);

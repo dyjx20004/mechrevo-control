@@ -163,6 +163,9 @@ pub struct UiPrefs {
     pub ac_refresh_hz: u32,
     pub dc_refresh_hz: u32,
     pub sync_refresh_with_mode: bool,
+    pub geek_mode: bool,
+    pub osd_enabled: bool,
+    pub quick_unlock_mode: bool,
 }
 
 impl Default for UiPrefs {
@@ -175,6 +178,9 @@ impl Default for UiPrefs {
             ac_refresh_hz: 240,
             dc_refresh_hz: 60,
             sync_refresh_with_mode: false,
+            geek_mode: false,
+            osd_enabled: true,
+            quick_unlock_mode: true,
         }
     }
 }
@@ -220,10 +226,13 @@ mod tests {
         let prefs: UiPrefs = serde_json::from_str(legacy).unwrap();
         assert_eq!(prefs.theme, UiThemeMode::Light);
         assert!(!prefs.minimize_to_tray);
-        assert_eq!(prefs.last_tab, NavTab::FanCurve);
+        assert_eq!(prefs.last_tab, NavTab::Performance);
         assert!(!prefs.auto_refresh_on_power);
         assert_eq!(prefs.ac_refresh_hz, 240);
         assert_eq!(prefs.dc_refresh_hz, 60);
         assert!(!prefs.sync_refresh_with_mode);
+        assert!(!prefs.geek_mode);
+        assert!(prefs.osd_enabled);
+        assert!(prefs.quick_unlock_mode);
     }
 }
