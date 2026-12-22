@@ -6,6 +6,7 @@ mod app;
 mod autostart;
 mod color_profile;
 mod components;
+mod conflict_killer;
 mod dgpu;
 mod display;
 mod mock_gpu;
@@ -208,8 +209,13 @@ fn main() {
     } else {
         Arc::new(AcpiEcBus::open(opts.allow_write))
     };
-    let conflict_sys = Arc::clone(&sys_reader);
-    let conflict_detector = Arc::new(move || conflict_sys.detect_conflicts());
+    let conflict_detector: Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync> = if opts.mock
+    {
+        Arc::new(|| Ok(Vec::new()))
+    } else {
+        let conflict_sys = Arc::clone(&sys_reader);
+        Arc::new(move || conflict_sys.detect_conflicts())
+    };
     let guard = Arc::new(SafetyGuard::new(
         Arc::clone(&bus),
         true,
@@ -248,7 +254,7 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            apply_to_gpui(prefs.theme, cx);
+            apply_to_gpui(prefs.skin, prefs.theme, cx);
 
             let host = cx.new(|cx| {
                 AppHost::new(

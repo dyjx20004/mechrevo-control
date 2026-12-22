@@ -2,7 +2,7 @@
 
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Icon, Sizable as _};
+use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 
 use crate::state::AppStore;
@@ -10,6 +10,7 @@ use crate::theme::Palette;
 
 pub enum BannerAction {
     Retry,
+    KillConflicts,
 }
 
 pub fn render_banner<F>(
@@ -18,8 +19,9 @@ pub fn render_banner<F>(
     on_action: F,
 ) -> Option<AnyElement>
 where
-    F: Fn(BannerAction, &mut App) + 'static,
+    F: Fn(BannerAction, &mut App) + Clone + 'static,
 {
+    let mut show_kill_conflicts = false;
     let (icon, title, detail, accent, soft, action_label) = if let Some(err) = &store.offline_error
     {
         (
@@ -57,6 +59,7 @@ where
                 None,
             )
         } else if !health.conflicts.is_empty() {
+            show_kill_conflicts = true;
             (
                 IconName::TriangleAlert,
                 "检测到原厂控制中心正在运行",
@@ -118,7 +121,39 @@ where
                 ),
         );
 
-    if let Some(label) = action_label {
+    if show_kill_conflicts {
+        let retry_cb = on_action.clone();
+        let kill_cb = on_action;
+        let killing = store.killing_conflicts;
+        row = row.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .flex_shrink_0()
+                .child(
+                    Button::new("banner-retry")
+                        .small()
+                        .secondary()
+                        .label("重新检测")
+                        .disabled(killing)
+                        .on_click(move |_, _, cx| retry_cb(BannerAction::Retry, cx)),
+                )
+                .child(
+                    Button::new("banner-kill-conflicts")
+                        .small()
+                        .danger()
+                        .label(if killing {
+                            "正在结束..."
+                        } else {
+                            "一键结束冲突"
+                        })
+                        .loading(killing)
+                        .disabled(killing)
+                        .on_click(move |_, _, cx| kill_cb(BannerAction::KillConflicts, cx)),
+                ),
+        );
+    } else if let Some(label) = action_label {
         row = row.child(
             Button::new("banner-retry")
                 .small()

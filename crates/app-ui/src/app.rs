@@ -26,6 +26,7 @@ use crate::components::fan_curve_canvas::{CurveCoords, apply_drag_point, hit_tes
 use crate::components::osd::{OsdState, render_osd};
 use crate::components::toast::render_toasts;
 use crate::components::write_lock_dialog::{WriteLockDialogEvent, render_write_lock_dialog};
+use crate::conflict_killer;
 use crate::dgpu;
 use crate::display;
 use crate::profiles::{self, UserProfile};
@@ -80,6 +81,7 @@ impl AppHost {
             audit_path_display,
         );
         store.window_hidden = start_minimized;
+        store.skin = prefs.skin;
         store.auto_refresh_on_power = prefs.auto_refresh_on_power;
         store.ac_refresh_hz = prefs.ac_refresh_hz;
         store.dc_refresh_hz = prefs.dc_refresh_hz;
@@ -150,6 +152,7 @@ impl AppHost {
 
     pub fn save_prefs(&self) {
         UiPrefs {
+            skin: self.store.skin,
             theme: self.store.theme_mode,
             minimize_to_tray: self.store.minimize_to_tray,
             last_tab: self.store.active_tab,
@@ -405,6 +408,46 @@ impl AppHost {
                 match res {
                     Ok(msg) => host.store.push_toast(ToastLevel::Success, msg),
                     Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn terminate_conflicts(&mut self, cx: &mut Context<Self>) {
+        if self.store.killing_conflicts {
+            return;
+        }
+        let conflicts = self
+            .store
+            .health
+            .as_ref()
+            .map(|h| h.conflicts.clone())
+            .unwrap_or_default();
+        if conflicts.is_empty() {
+            return;
+        }
+        self.store.killing_conflicts = true;
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { conflict_killer::terminate_oem_conflicts(is_mock, &conflicts) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                host.store.killing_conflicts = false;
+                match res {
+                    Ok(msg) => {
+                        host.store.push_toast(ToastLevel::Success, msg);
+                        host.worker.send(WorkerCmd::RefreshNow {
+                            include_state: true,
+                            include_audit: false,
+                        });
+                    }
+                    Err(err) => {
+                        host.store.push_toast(ToastLevel::Error, err);
+                    }
                 }
                 cx.notify();
             });
@@ -718,7 +761,7 @@ impl Render for MechrevoApp {
             }
         }
         let store_ref = &self.host.read(cx).store;
-        let palette = Palette::for_mode(store_ref.theme_mode);
+        let palette = Palette::for_skin(store_ref.skin, store_ref.theme_mode);
         let active_tab = store_ref.active_tab;
         let is_offline = store_ref.offline_error.is_some();
 
@@ -893,7 +936,9 @@ impl Render for MechrevoApp {
             "控制已解锁"
         };
         let is_dark = store_ref.theme_mode.is_dark();
+        let cur_skin_label = store_ref.skin.label();
         let theme_h = host_entity.clone();
+        let skin_h = host_entity.clone();
         let side_wl_h = host_entity.clone();
         let side_inp = self.unlock_input.clone();
 
@@ -926,6 +971,21 @@ impl Render for MechrevoApp {
                         }),
                 )
                 .child(
+                    Button::new("skin-cycle")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Palette)
+                        .label(format!("皮肤 · {cur_skin_label}"))
+                        .on_click(move |_, _, cx| {
+                            skin_h.update(cx, |host, cx| {
+                                host.store.skin = host.store.skin.next();
+                                apply_to_gpui(host.store.skin, host.store.theme_mode, cx);
+                                host.save_prefs();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
                     Button::new("theme-toggle")
                         .small()
                         .ghost()
@@ -934,7 +994,7 @@ impl Render for MechrevoApp {
                         .on_click(move |_, _, cx| {
                             theme_h.update(cx, |host, cx| {
                                 host.store.theme_mode = host.store.theme_mode.toggle();
-                                apply_to_gpui(host.store.theme_mode, cx);
+                                apply_to_gpui(host.store.skin, host.store.theme_mode, cx);
                                 host.save_prefs();
                                 cx.notify();
                             });
@@ -1056,12 +1116,15 @@ impl Render for MechrevoApp {
         // 3. 顶部异常横幅（仅真正异常时出现）
         let banner_h = host_entity.clone();
         let banner = render_banner(store_ref, &palette, move |act, cx| {
-            banner_h.update(cx, |host, _cx| match act {
+            banner_h.update(cx, |host, cx| match act {
                 BannerAction::Retry => {
                     host.worker.send(WorkerCmd::RefreshNow {
                         include_state: true,
                         include_audit: false,
                     });
+                }
+                BannerAction::KillConflicts => {
+                    host.terminate_conflicts(cx);
                 }
             });
         });
@@ -1350,9 +1413,15 @@ impl Render for MechrevoApp {
                 let h = host_entity.clone();
                 render_settings(store_ref, &palette, move |act, cx| {
                     h.update(cx, |host, cx| match act {
+                        SettingsAction::SetSkin(skin) => {
+                            host.store.skin = skin;
+                            apply_to_gpui(skin, host.store.theme_mode, cx);
+                            host.save_prefs();
+                            cx.notify();
+                        }
                         SettingsAction::SetTheme(mode) => {
                             host.store.theme_mode = mode;
-                            apply_to_gpui(mode, cx);
+                            apply_to_gpui(host.store.skin, mode, cx);
                             host.save_prefs();
                             cx.notify();
                         }

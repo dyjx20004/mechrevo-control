@@ -1,14 +1,18 @@
 //! 电池与电源视图：深度健康大卡 + 3 列充电保护策略卡片。
 
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
+    linear_gradient, px,
+};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::registers::BatteryMode;
 
+use crate::components::led_meter::led_meter;
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
-use crate::theme::{MONO_FONT_FAMILY, Palette};
+use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
 
 pub fn render_battery_power<F>(store: &AppStore, palette: &Palette, on_set_battery: F) -> AnyElement
 where
@@ -71,8 +75,8 @@ where
     let health_card = div()
         .w_full()
         .p(px(22.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -126,7 +130,9 @@ where
                                 .child("%"),
                         ),
                 )
-                .child(
+                .child(if palette.skin == UiSkin::MechaHud {
+                    led_meter(f32::from(pct_num) / 100.0, 16, palette, 10.0)
+                } else {
                     div()
                         .w_full()
                         .h(px(9.))
@@ -137,9 +143,14 @@ where
                             div()
                                 .h_full()
                                 .w(gpui::relative((f32::from(pct_num) / 100.0).clamp(0.0, 1.0)))
-                                .bg(palette.success),
-                        ),
-                )
+                                .bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(palette.success, 0.0),
+                                    linear_color_stop(palette.accent, 1.0),
+                                )),
+                        )
+                        .into_any_element()
+                })
                 .child(div().flex().child(protocol_badge(status_label, status_tone, palette))),
         )
         .child(
@@ -206,11 +217,20 @@ where
                 .flex_1()
                 .min_w_0()
                 .p(px(18.))
-                .rounded(px(14.))
-                .bg(if active { palette.accent_soft } else { palette.card })
+                .rounded(px(palette.card_radius))
+                .bg(if active {
+                    linear_gradient(
+                        150.0,
+                        linear_color_stop(tone_color.opacity(0.18), 0.0),
+                        linear_color_stop(palette.card_bottom, 1.0),
+                    )
+                    .into()
+                } else {
+                    palette.card_gradient()
+                })
                 .border_1()
                 .border_color(if active {
-                    palette.accent_border
+                    tone_color.opacity(0.65)
                 } else {
                     palette.border
                 })

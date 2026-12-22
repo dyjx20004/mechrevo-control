@@ -1,6 +1,9 @@
 //! 系统与设置视图：设备硬件概览、应用与安全设置、以及默认收起的高级诊断与审计面板。
 
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
+    linear_color_stop, linear_gradient, px,
+};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
@@ -9,9 +12,10 @@ use hw_core::{AuditStatus, HotkeyStatus};
 
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, AuditFilter, format_hotkey_event};
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiThemeMode};
+use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin, UiThemeMode};
 
 pub enum SettingsAction {
+    SetSkin(UiSkin),
     SetTheme(UiThemeMode),
     ToggleAutostart(bool),
     ToggleMinimizeToTray(bool),
@@ -61,26 +65,34 @@ where
         .and_then(|t| t.memory.total_mb)
         .map(|mb| format!("{:.1} GB DDR5", mb / 1024.0))
         .unwrap_or_else(|| "--".to_string());
-    let disk_summary = if let Some(t) = tel
+    let mut right_hw_col = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .flex_1()
+        .min_w_0()
+        .child(kv_line_wrap("独立显卡 (GPU)", gpu_text, palette))
+        .child(kv_line("物理内存", mem_text, palette));
+    if let Some(t) = tel
         && !t.disks.is_empty()
     {
-        t.disks
-            .iter()
-            .map(|d| match d.temperature_c {
-                Some(c) => format!("#{} {} ({c}°C)", d.index, d.model),
-                None => format!("#{} {}", d.index, d.model),
-            })
-            .collect::<Vec<_>>()
-            .join(" · ")
+        for d in t.disks.iter().take(2) {
+            let label = if d.index == 0 { "硬盘 0 (NVMe)" } else { "硬盘 1 (NVMe)" };
+            let val = match d.temperature_c {
+                Some(c) => format!("{} ({c}°C)", d.model),
+                None => d.model.clone(),
+            };
+            right_hw_col = right_hw_col.child(kv_line_wrap(label, val, palette));
+        }
     } else {
-        "正在读取存储信息...".to_string()
-    };
+        right_hw_col = right_hw_col.child(kv_line("NVMe 存储", "正在读取存储信息...".to_string(), palette));
+    }
 
     let hw_card = div()
         .w_full()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -120,21 +132,11 @@ where
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(kv_line("机型名称", model_text, palette))
-                        .child(kv_line("主板 / BIOS", bios_text, palette))
-                        .child(kv_line("处理器 (CPU)", cpu_text, palette)),
+                        .child(kv_line_wrap("机型名称", model_text, palette))
+                        .child(kv_line_wrap("主板 / BIOS", bios_text, palette))
+                        .child(kv_line_wrap("处理器 (CPU)", cpu_text, palette)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(kv_line("独立显卡 (GPU)", gpu_text, palette))
-                        .child(kv_line("物理内存", mem_text, palette))
-                        .child(kv_line("NVMe 存储", disk_summary, palette)),
-                ),
+                .child(right_hw_col),
         );
 
     // ------------------------------------------------------------------
@@ -148,11 +150,78 @@ where
     let geek_cb = on_action.clone();
     let open_wl_cb = on_action.clone();
 
+    // 3 列界面皮肤预览卡
+    let mut skin_row = div().flex().gap(px(12.)).w_full();
+    for skin_opt in UiSkin::ALL {
+        let active = store.skin == skin_opt;
+        let preview_pal = Palette::for_skin(skin_opt, store.theme_mode);
+        let cb = on_action.clone();
+        let mut sc = div()
+            .id(("skin-card", skin_opt as usize))
+            .flex_1()
+            .min_w_0()
+            .p(px(12.))
+            .rounded(px(preview_pal.card_radius))
+            .bg(preview_pal.card_gradient())
+            .border_1()
+            .border_color(if active {
+                preview_pal.accent
+            } else {
+                palette.border
+            })
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                cb(SettingsAction::SetSkin(skin_opt), cx);
+            })
+            .child(
+                div()
+                    .w_full()
+                    .h(px(16.))
+                    .rounded(px(if skin_opt == UiSkin::MechaHud { 3. } else { 999. }))
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(preview_pal.accent, 0.0),
+                        linear_color_stop(preview_pal.accent_secondary, 1.0),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.fg)
+                            .child(skin_opt.label()),
+                    )
+                    .children(if active {
+                        Some(protocol_badge("当前", BadgeTone::Accent, palette))
+                    } else {
+                        None
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(palette.fg_muted)
+                    .child(skin_opt.subtitle()),
+            );
+        if active {
+            sc = sc.shadow(vec![palette.glow_shadow(preview_pal.accent.opacity(0.28), 14.0)]);
+        }
+        skin_row = skin_row.child(sc);
+    }
+
     let prefs_card = div()
         .w_full()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -241,6 +310,19 @@ where
                 ),
         )
         .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(palette.fg)
+                        .child("界面皮肤风格"),
+                )
+                .child(skin_row),
+        )
+        .child(
             Switch::new("set-autostart")
                 .checked(store.autostart_enabled)
                 .label("开机静默自启（以 --minimized 硬只读模式驻留托盘）")
@@ -280,8 +362,8 @@ where
     let mut diag_section = div()
         .w_full()
         .p(px(18.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -474,7 +556,7 @@ where
                         .child(protocol_badge(hk_label, hk_tone, palette)),
                 )
                 .child(kv_line("最近热键事件", last_hk, palette))
-                .child(kv_line("审计日志路径", store.audit_path_display.clone(), palette)),
+                .child(kv_line_wrap("审计日志路径", store.audit_path_display.clone(), palette)),
         );
 
     let matrix = div()
@@ -665,6 +747,28 @@ where
         .child(health_row)
         .child(matrix)
         .child(audit_box)
+        .into_any_element()
+}
+
+/// 允许长值右对齐自动换行的键值行（用于 CPU 型号、NVMe 型号与审计日志路径）。
+fn kv_line_wrap(k: &'static str, v: String, palette: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(12.))
+        .min_w_0()
+        .text_size(px(12.5))
+        .child(div().text_color(palette.fg_muted).flex_shrink_0().child(k))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .font_family(MONO_FONT_FAMILY)
+                .text_color(palette.fg)
+                .child(v),
+        )
         .into_any_element()
 }
 

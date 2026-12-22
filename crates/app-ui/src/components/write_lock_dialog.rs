@@ -77,8 +77,10 @@ where
                     .child(
                         div()
                             .font_family(MONO_FONT_FAMILY)
-                            .text_size(px(11.5))
+                            .text_size(px(11.0))
                             .text_color(palette.accent)
+                            .whitespace_nowrap()
+                            .overflow_x_hidden()
                             .child(cmd),
                     )
                     .child(
@@ -280,7 +282,7 @@ where
             .child(
                 div()
                     .id("write-lock-card")
-                    .w(px(500.))
+                    .w(px(560.))
                     .p(px(24.))
                     .rounded(px(16.))
                     .bg(palette.card)
@@ -289,7 +291,9 @@ where
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {})
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .flex()

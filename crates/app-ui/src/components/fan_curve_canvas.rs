@@ -223,10 +223,11 @@ pub fn render_fan_curve_canvas(
                     let mut dz_border = PathBuilder::stroke(px(1.)).dash_array(&[px(4.), px(3.)]);
                     dz_border.move_to(point(px(dz_x), px(dz_y)));
                     dz_border.line_to(point(px(dz_x + dz_w), px(dz_y)));
-                    dz_border.move_to(point(px(dz_x), px(dz_y)));
+                    dz_border.line_to(point(px(dz_x + dz_w), px(dz_y + dz_h)));
                     dz_border.line_to(point(px(dz_x), px(dz_y + dz_h)));
+                    dz_border.close();
                     if let Ok(path) = dz_border.build() {
-                        window.paint_path(path, palette.danger.opacity(0.65));
+                        window.paint_path(path, palette.danger.opacity(0.68));
                     }
                 }
 
@@ -381,9 +382,9 @@ pub fn render_fan_curve_canvas(
     container = container.child(
         div()
             .absolute()
-            .left(px(PAD_LEFT))
+            .left(px(PAD_LEFT + 2.0))
             .right(px(PAD_RIGHT))
-            .bottom(px(6.))
+            .bottom(px(5.))
             .flex()
             .justify_between()
             .text_size(px(10.5))

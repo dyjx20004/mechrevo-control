@@ -175,6 +175,7 @@ mod win_sys {
     pub struct PdhQuery {
         query: PDH_HQUERY,
         counter: PDH_HCOUNTER,
+        scale_tenths: bool,
     }
 
     // SAFETY: `PdhQuery` 始终保存在 `Mutex<Option<PdhQuery>>` 内，仅单线程独占调用 PDH API。
@@ -191,33 +192,41 @@ mod win_sys {
 
     impl PdhQuery {
         pub fn open_thermal_zone() -> Option<Self> {
-            let mut query = PDH_HQUERY::default();
-            // SAFETY: `query` 为有效输出指针。
-            let open_res = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
-            if open_res != ERROR_SUCCESS_U32 || query.is_invalid() {
-                return None;
-            }
-
+            // Windows PDH 实例名大小写敏感，优先尝试 0.1K 高精度计数器，逐条实测可采样性后再返回。
             let candidates = [
-                r"\Thermal Zone Information(\_tz.tz01)\Temperature",
-                r"\Thermal Zone Information(\_sb.ectz)\Temperature",
+                (r"\Thermal Zone Information(\_TZ.TZ01)\High Precision Temperature", true),
+                (r"\Thermal Zone Information(\_SB.ECTZ)\High Precision Temperature", true),
+                (r"\Thermal Zone Information(\_TZ.TZ01)\Temperature", false),
+                (r"\Thermal Zone Information(\_SB.ECTZ)\Temperature", false),
             ];
-            for path in candidates {
+            for (path, scale_tenths) in candidates {
+                let mut query = PDH_HQUERY::default();
+                // SAFETY: `query` 为有效输出指针，每次尝试独立开查询避免死计数器污染。
+                let open_res = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
+                if open_res != ERROR_SUCCESS_U32 || query.is_invalid() {
+                    continue;
+                }
                 let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
                 let mut counter = PDH_HCOUNTER::default();
                 // SAFETY: `query` 有效，`wide` 以 NUL 结尾。
                 let add_res =
                     unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &mut counter) };
                 if add_res == ERROR_SUCCESS_U32 && !counter.is_invalid() {
-                    let instance = Self { query, counter };
-                    // 预采集一次，确保后续轮询直接拿到稳定数值。
-                    let _ = instance.collect_raw_k();
-                    return Some(instance);
+                    let instance = Self {
+                        query,
+                        counter,
+                        scale_tenths,
+                    };
+                    if instance.read_temp_c().is_some() {
+                        return Some(instance);
+                    }
+                    // 不可采样的计数器随 `instance` 析构自动关闭句柄，继续探测下一条。
+                    drop(instance);
+                } else {
+                    // SAFETY: 添加计数器失败时立即释放查询句柄。
+                    let _ = unsafe { PdhCloseQuery(query) };
                 }
             }
-
-            // SAFETY: 所有计数器路径均失败时主动关闭查询句柄。
-            let _ = unsafe { PdhCloseQuery(query) };
             None
         }
 
@@ -238,7 +247,9 @@ mod win_sys {
         }
 
         pub fn read_temp_c(&self) -> Option<f64> {
-            kelvin_to_celsius_checked(self.collect_raw_k()?)
+            let raw = self.collect_raw_k()?;
+            let k = if self.scale_tenths { raw / 10.0 } else { raw };
+            kelvin_to_celsius_checked(k)
         }
     }
 
@@ -995,6 +1006,7 @@ mod tests {
     #[test]
     fn thermal_zone_kelvin_and_battery_health_helpers() {
         assert_eq!(kelvin_to_celsius_checked(329.0), Some(55.9));
+        assert_eq!(kelvin_to_celsius_checked(3352.0 / 10.0), Some(62.1));
         assert_eq!(kelvin_to_celsius_checked(200.0), None);
         assert_eq!(kelvin_to_celsius_checked(500.0), None);
         assert_eq!(kelvin_to_celsius_checked(f64::NAN), None);

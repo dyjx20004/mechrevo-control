@@ -280,13 +280,14 @@ where
         .w(px(300.))
         .flex_shrink_0()
         .p(px(14.))
-        .rounded(px(12.))
-        .bg(palette.card)
+        .pb(px(16.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
-        .gap(px(4.))
+        .gap(px(2.))
         .child(
             div()
                 .flex()
@@ -338,7 +339,7 @@ where
                 .flex()
                 .items_center()
                 .px(px(6.))
-                .py(px(2.))
+                .py(px(1.5))
                 .rounded(px(6.))
                 .bg(if selected {
                     palette.accent_soft

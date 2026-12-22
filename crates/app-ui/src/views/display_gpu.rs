@@ -56,8 +56,8 @@ where
     let refresh_card = div()
         .w_full()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -173,8 +173,8 @@ where
         .flex_1()
         .min_w_0()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -266,8 +266,8 @@ where
         .flex_1()
         .min_w_0()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -308,7 +308,7 @@ where
             div()
                 .text_size(px(12.))
                 .text_color(palette.fg_subtle)
-                .child("独显直连 / 混合输出模式需在 BIOS 中切换。若离电时后台进程卡住独显导致耗电，可点击下方按钮安全重启独显适配器（会弹窗请求管理员确认，约 3 秒完成）。"),
+                .child("独显直连 / 混合输出需在 BIOS 切换。若离电时后台进程占用独显导致耗电，可点击下方按钮安全重启独显适配器（将请求管理员授权，耗时约 3 秒）。"),
         )
         .child(
             div().pt(px(4.)).child(

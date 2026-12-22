@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, Bounds, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Styled, Window, div, px,
+    ParentElement, Pixels, Point, Styled, Window, div, linear_color_stop, linear_gradient, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::slider::{Slider, SliderState};
@@ -11,9 +11,10 @@ use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits, PresetMode, default_power_limits};
 use hw_core::validate_power_limits;
 
+use crate::components::led_meter::hud_corner_brackets;
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, PerfSubTab};
-use crate::theme::{MONO_FONT_FAMILY, Palette};
+use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
 use crate::views::fan_curve::{FanCurveAction, render_fan_curve};
 
 pub enum PerfAction {
@@ -140,7 +141,7 @@ where
             "重载渲染与高帧率释放",
             default_power_limits(PresetMode::Turbo),
             IconName::Zap,
-            palette.warning,
+            palette.turbo,
         ),
         (
             PerfMode::Custom,
@@ -164,27 +165,58 @@ where
         } else {
             format!("参考 {}/{}/{} W", ref_pl.pl1, ref_pl.pl2, ref_pl.pl4)
         };
-        let card = div()
+        let mut card = div()
             .id(("perf-card", mode as usize))
+            .relative()
             .flex_1()
             .min_w_0()
             .p(px(16.))
-            .rounded(px(14.))
-            .bg(if is_active { palette.accent_soft } else { palette.card })
+            .rounded(px(palette.card_radius))
+            .bg(linear_gradient(
+                145.0,
+                linear_color_stop(
+                    accent.opacity(if is_active {
+                        if palette.is_dark { 0.24 } else { 0.16 }
+                    } else if palette.is_dark {
+                        0.10
+                    } else {
+                        0.06
+                    }),
+                    0.0,
+                ),
+                linear_color_stop(palette.card_bottom, 0.85),
+            ))
             .border_1()
             .border_color(if is_active {
-                palette.accent_border
+                accent.opacity(0.75)
             } else {
-                palette.border
+                accent.opacity(0.24)
             })
             .flex()
             .flex_col()
             .gap(px(10.))
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(if is_active { 3. } else { 2. }))
+                    .bg(accent.opacity(if is_active { 1.0 } else { 0.55 })),
+            )
             .when_enabled(can_write && !busy, |d| {
                 d.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cb(PerfAction::SelectMode(mode), cx);
                 })
-            })
+            });
+        if is_active {
+            card = card.shadow(vec![palette.glow_shadow(accent.opacity(0.28), 18.0)]);
+        }
+        if palette.skin == UiSkin::MechaHud {
+            card = card.children(hud_corner_brackets(accent));
+        }
+        let card = card
             .child(
                 div()
                     .flex()
@@ -242,7 +274,7 @@ where
         .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 });
     let pl_check = validate_power_limits(draft.pl1, draft.pl2, draft.pl4);
 
-    let mut template_bar = div().flex().items_center().gap(px(6.)).flex_wrap();
+    let mut template_bar = div().flex().items_center().gap(px(8.)).flex_wrap();
     for (idx, label, preset) in [
         (
             0usize,
@@ -350,7 +382,7 @@ where
                             ),
                     ),
             )
-            .child(Slider::new(state).horizontal())
+            .child(div().px(px(6.)).child(Slider::new(state).horizontal()))
     };
 
     let apply_cb = on_action.clone();
@@ -359,8 +391,8 @@ where
     let mut panel = div()
         .w_full()
         .p(px(20.))
-        .rounded(px(14.))
-        .bg(palette.card)
+        .rounded(px(palette.card_radius))
+        .bg(palette.card_gradient())
         .border_1()
         .border_color(palette.border)
         .flex()
