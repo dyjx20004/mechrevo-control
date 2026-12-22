@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="GM5HG0A 硬件实时控制台（阶段 B 零编译原型）">
+  <title>GM5HG0A Control · 实时控制台</title>
+  <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
+  <!-- Tailwind CDN：仅作原子类增强；全部界面样式由本地 styles.css 与下方 critical fallback 保证离线可读 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    if (window.tailwind) {
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', 'Segoe UI', 'Microsoft YaHei UI', 'sans-serif'],
+              mono: ['Cascadia Code', 'JetBrains Mono', 'Consolas', 'monospace']
+            }
+          }
+        }
+      };
+    }
+  </script>
+  <style>
+    /* 离线 critical fallback：即使 CDN 与外部样式均不可用，页面仍可读可操作 */
+    html { background: #09090b; color: #fafafa; color-scheme: dark; }
+    body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; }
+    [hidden] { display: none !important; }
+  </style>
+  <link rel="stylesheet" href="web/styles.css">
+</head>
+<body>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/><circle cx="12" cy="14" r="1.5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></symbol>
+    <symbol id="i-fan" viewBox="0 0 24 24"><path d="M12 12c1.5-3.5 1.2-7.2-.6-9.2-1.4-1.6-3.4-.8-3.3 1.3.1 2.5 1.7 5.8 3.9 7.9Z"/><path d="M12 12c3.5-1.5 7.2-1.2 9.2.6 1.6 1.4.8 3.4-1.3 3.3-2.5-.1-5.8-1.7-7.9-3.9Z"/><path d="M12 12c1.5 3.5 1.2 7.2-.6 9.2-1.4 1.6-3.4.8-3.3-1.3.1-2.5 1.7-5.8 3.9-7.9Z"/><path d="M12 12c-3.5 1.5-7.2 1.2-9.2-.6-1.6-1.4-.8-3.4 1.3-3.3 2.5.1 5.8 1.7 7.9 3.9Z"/><circle cx="12" cy="12" r="2"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2"/><path d="M6 11v2M10 11v2M14 11v2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol>
+    <symbol id="i-snowflake" viewBox="0 0 24 24"><path d="M12 2v20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07M2 12h20"/><path d="m9 5 3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
+    <symbol id="i-gpu" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M15 10h3M15 14h3M6 18v3M18 18v3"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h2v4H7zM11 10h2v4h-2zM15 10h2v4h-2zM6 18v3M10 18v3M14 18v3M18 18v3"/></symbol>
+    <symbol id="i-battery-charging" viewBox="0 0 24 24"><path d="M14 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h10"/><path d="m12 21 4-7h-3l3-7"/><path d="M22 11v2M18 7v10"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7h4"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M2 2l20 20M8.5 8.5a11 11 0 0 1 11.6 1.4M5 12.5a10 10 0 0 1 3.2-1.9M1.4 8.9a15 15 0 0 1 4.3-3M19 12.5a10 10 0 0 0-3-1.8M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="20" r="1"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.7 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M3 21v-5h5M21 3v5h-5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 16h6"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6M9 14h6M9 18h4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M7 3v6h9V3M7 21v-7h10v7"/></symbol>
+    <symbol id="i-bug" viewBox="0 0 24 24"><path d="M8 2l1.9 3M16 2l-1.9 3M9 7h6a4 4 0 0 1 4 4v4a7 7 0 0 1-14 0v-4a4 4 0 0 1 4-4Z"/><path d="M3 13h3M18 13h3M4 19l3-2M20 19l-3-2M4 7l3 2M20 7l-3 2M12 7v11"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5M9 8V2M15 8V2M6 8h12v4a6 6 0 0 1-12 0Z"/></symbol>
+  </svg>
+
+  <div id="appRoot" class="app-shell" data-theme="dark">
+    <div class="sidebar-overlay" id="sidebarOverlay" data-action="close-sidebar"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="icon"><use href="#i-chip"></use></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-name">GM5HG0A</div>
+          <div class="brand-sub">CONTROL CENTER</div>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="功能模块">
+        <div class="nav-label">工作台</div>
+        <button type="button" class="nav-item is-active" data-nav="overview">
+          <svg class="icon"><use href="#i-gauge"></use></svg>
+          <span>总览仪表盘</span>
+          <span class="nav-dot"></span>
+        </button>
+        <button type="button" class="nav-item" data-nav="performance">
+          <svg class="icon"><use href="#i-sliders"></use></svg>
+          <span>性能与功耗</span>
+          <span class="nav-dot"></span>
+        </button>
+        <button type="button" class="nav-item" data-nav="fan">
+          <svg class="icon"><use href="#i-fan"></use></svg>
+          <span>风扇曲线</span>
+          <span class="nav-dot"></span>
+        </button>
+        <button type="button" class="nav-item" data-nav="battery">
+          <svg class="icon"><use href="#i-battery"></use></svg>
+          <span>电池与键盘</span>
+          <span class="nav-dot"></span>
+        </button>
+        <button type="button" class="nav-item" data-nav="diagnostics">
+          <svg class="icon"><use href="#i-shield"></use></svg>
+          <span>状态与审计</span>
+          <span class="nav-dot"></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="connection-card" id="sidebarConnection">
+          <div class="connection-row">
+            <span class="connection-label"><span class="status-dot is-pending" id="sidebarDot"></span>硬件通道</span>
+            <span class="connection-value num" id="sidebarProject">—</span>
+          </div>
+          <div class="connection-meta">
+            <span id="sidebarMode">等待连接</span>
+            <span class="sep">·</span>
+            <span id="sidebarBus">—</span>
+          </div>
+        </div>
+        <button type="button" class="theme-toggle" id="themeToggle" data-action="toggle-theme" aria-label="切换深浅主题">
+          <span class="theme-toggle-label">
+            <svg class="icon"><use href="#i-sun"></use></svg>
+            <span id="themeToggleText">切换浅色</span>
+          </span>
+          <span class="theme-switch" aria-hidden="true"><span class="theme-thumb"></span></span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-shell">
+      <header class="topbar">
+        <button type="button" class="icon-button mobile-only" id="menuButton" data-action="toggle-sidebar" aria-label="打开导航">
+          <svg class="icon"><use href="#i-menu"></use></svg>
+        </button>
+        <div class="topbar-title">
+          <h1 id="pageTitle">总览仪表盘</h1>
+          <span id="pageSubtitle" class="topbar-subtitle">实时遥测与快捷控制</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="live-chip" id="lastUpdatedChip" title="实时轮询间隔 1.5 秒，页面隐藏时自动降频">
+            <span class="live-dot" id="liveDot"></span>
+            <span id="lastUpdated">正在连接…</span>
+          </div>
+          <button type="button" class="lock-badge" id="lockBadge" data-action="open-lock-dialog">
+            <svg class="icon"><use href="#i-lock"></use></svg>
+            <span id="lockBadgeText">只读保护</span>
+          </button>
+          <button type="button" class="quick-boost" id="quickBoostButton" data-action="toggle-fan-boost">
+            <svg class="icon"><use href="#i-snowflake"></use></svg>
+            <span id="quickBoostText">强力冷却</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="globalBanner" class="global-banner" aria-live="polite"></div>
+      <main id="viewRoot" class="view-root" tabindex="-1"></main>
+    </div>
+
+    <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+    <div id="demoRoot" hidden></div>
+
+    <dialog id="writeLockDialog" class="dialog modal" aria-labelledby="writeLockTitle">
+      <div class="dialog-card">
+        <div class="dialog-header">
+          <div class="dialog-icon" id="writeLockIcon" aria-hidden="true">
+            <svg class="icon"><use href="#i-lock"></use></svg>
+          </div>
+          <div class="dialog-heading">
+            <h2 id="writeLockTitle">写入锁管理</h2>
+            <p id="writeLockDesc" class="dialog-desc">正在读取安全状态…</p>
+          </div>
+          <button type="button" class="icon-button dialog-close" data-dialog-close="writeLockDialog" aria-label="关闭弹窗">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <div id="writeLockBody" class="dialog-body"></div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-ghost" id="writeLockCancel" data-dialog-close="writeLockDialog">取消</button>
+          <button type="button" class="btn btn-primary" id="writeLockPrimary">关闭</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="confirmDialog" class="dialog modal" aria-labelledby="confirmTitle">
+      <div class="dialog-card">
+        <div class="dialog-header">
+          <div class="dialog-icon is-warning" id="confirmIcon" aria-hidden="true">
+            <svg class="icon"><use href="#i-alert"></use></svg>
+          </div>
+          <div class="dialog-heading">
+            <h2 id="confirmTitle">确认操作</h2>
+            <p id="confirmDesc" class="dialog-desc"></p>
+          </div>
+          <button type="button" class="icon-button dialog-close" id="confirmClose" aria-label="关闭弹窗">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </div>
+        <div id="confirmBody" class="dialog-body"></div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-ghost" id="confirmCancel">取消</button>
+          <button type="button" class="btn btn-danger" id="confirmOk">确认</button>
+        </div>
+      </div>
+    </dialog>
+  </div>
+
+  <script type="module" src="web/app.js"></script>
+</body>
+</html>

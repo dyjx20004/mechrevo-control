@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import threading
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 # 允许 ``python prototype/server.py`` 直接运行以及 ``python -m prototype.server``。
 if __package__ in (None, ""):
@@ -30,6 +30,14 @@ from prototype.hw.sys_reader import SystemReader
 from prototype.hw.telemetry import TelemetryService
 
 MAX_BODY_BYTES = 1024 * 1024
+
+WEB_ROOT = (Path(__file__).resolve().parent / "web").resolve()
+STATIC_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+}
 
 GET_ROUTES = frozenset(
     {"/api/health", "/api/telemetry", "/api/state", "/api/audit"}
@@ -252,10 +260,10 @@ class PrototypeRequestHandler(BaseHTTPRequestHandler):
         # 原型保持终端干净；需要访问日志时由调用方在反向代理侧采集。
         return None
 
-    def _common_headers(self) -> None:
+    def _common_headers(self, *, cache_control: str = "no-store") -> None:
         for key, value in CORS_HEADERS.items():
             self.send_header(key, value)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
 
     def _send_json(
         self,
@@ -300,6 +308,94 @@ class PrototypeRequestHandler(BaseHTTPRequestHandler):
             extra_headers=extra_headers,
         )
 
+    def _send_static_bytes(
+        self,
+        body: bytes,
+        *,
+        content_type: str,
+        cache_control: str,
+    ) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self._common_headers(cache_control=cache_control)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _resolve_web_asset(self, raw_relative: str) -> Path | None:
+        """严格解析 prototype/web 下白名单静态文件；任何越界均返回 None。"""
+
+        try:
+            decoded = unquote(raw_relative, errors="strict")
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if (
+            not decoded
+            or "\x00" in decoded
+            or "\\" in decoded
+            or decoded.startswith("/")
+            or ".." in decoded
+        ):
+            return None
+        parts = decoded.split("/")
+        if any(part in ("", ".", "..") or ":" in part for part in parts):
+            return None
+        suffix = Path(parts[-1]).suffix.lower()
+        if suffix not in STATIC_MIME_TYPES:
+            return None
+        try:
+            target = (WEB_ROOT / decoded).resolve()
+            if not target.is_relative_to(WEB_ROOT):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if not target.is_file():
+            return None
+        return target
+
+    def _serve_web_file(self, candidate: Path) -> None:
+        suffix = candidate.suffix.lower()
+        content_type = STATIC_MIME_TYPES.get(suffix)
+        if content_type is None:
+            self._send_error(404, "NOT_FOUND", "静态资源不存在")
+            return
+        try:
+            body = candidate.read_bytes()
+        except OSError:
+            self._send_error(404, "NOT_FOUND", "静态资源不存在")
+            return
+        self._send_static_bytes(
+            body,
+            content_type=content_type,
+            cache_control="no-store",
+        )
+
+    def _serve_index(self) -> None:
+        index_path = (WEB_ROOT / "index.html").resolve()
+        try:
+            if not index_path.is_relative_to(WEB_ROOT):
+                self._send_error(404, "NOT_FOUND", "静态资源不存在")
+                return
+        except (OSError, ValueError):
+            self._send_error(404, "NOT_FOUND", "静态资源不存在")
+            return
+        self._serve_web_file(index_path)
+
+    def _serve_favicon(self) -> None:
+        icon_path = (WEB_ROOT / "favicon.svg").resolve()
+        try:
+            if not icon_path.is_relative_to(WEB_ROOT) or not icon_path.is_file():
+                self._send_error(404, "NOT_FOUND", "静态资源不存在")
+                return
+        except (OSError, ValueError):
+            self._send_error(404, "NOT_FOUND", "静态资源不存在")
+            return
+        self._serve_web_file(icon_path)
+
     def _route_path(self) -> str:
         path = urlsplit(self.path).path
         if len(path) > 1:
@@ -315,6 +411,7 @@ class PrototypeRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         path = self._route_path()
+        raw_path = parsed.path or "/"
         try:
             if path == "/api/health":
                 self._send_json(200, ok=True, data=self.app.get_health())
@@ -341,6 +438,19 @@ class PrototypeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     200, ok=True, data=self.app.guard.read_audit(limit)
                 )
+                return
+            if raw_path == "/":
+                self._serve_index()
+                return
+            if raw_path == "/favicon.ico":
+                self._serve_favicon()
+                return
+            if raw_path.startswith("/web/"):
+                candidate = self._resolve_web_asset(raw_path[len("/web/") :])
+                if candidate is None:
+                    self._send_error(404, "NOT_FOUND", "静态资源不存在")
+                else:
+                    self._serve_web_file(candidate)
                 return
             if path in POST_ROUTES:
                 self._send_error(
@@ -383,6 +493,15 @@ class PrototypeRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self._route_path()
+        raw_path = urlsplit(self.path).path or "/"
+        if raw_path == "/" or raw_path.startswith("/web/") or raw_path == "/favicon.ico":
+            self._send_error(
+                405,
+                "METHOD_NOT_ALLOWED",
+                "静态资源仅支持 GET",
+                extra_headers={"Allow": "GET, OPTIONS"},
+            )
+            return
         if path not in POST_ROUTES:
             if path in GET_ROUTES:
                 self._send_error(
