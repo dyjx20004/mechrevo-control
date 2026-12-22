@@ -483,3 +483,20 @@ fn fan_point_sanity_unused_tail_check() {
         ErrorCode::InvalidFanCurve
     );
 }
+
+#[test]
+fn sbs_battery_temp_and_cycle_count_decoding() {
+    assert_eq!(hw_core::decode_sbs_temp_c(0xCC, 0x0B), Some(28.9));
+    assert_eq!(hw_core::decode_sbs_temp_c(0xD6, 0x0B), Some(29.9));
+    assert_eq!(hw_core::decode_sbs_temp_c(0x00, 0x00), None);
+    assert_eq!(hw_core::decode_sbs_temp_c(0xFF, 0xFF), None);
+
+    let bus = Arc::new(MockEcBus::new());
+    let sys = Arc::new(SystemReader::with_process_lister(Arc::new(FakeLister(
+        Vec::new(),
+    ))));
+    let svc = TelemetryService::new(bus, None, sys);
+    let snap = svc.get_telemetry().unwrap();
+    assert_eq!(snap.battery_ec_temp_c, Some(28.9));
+    assert_eq!(snap.battery_cycle_count, Some(14));
+}

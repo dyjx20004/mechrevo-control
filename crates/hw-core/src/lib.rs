@@ -27,7 +27,7 @@ pub use hotkey::{HotkeyEvent, HotkeyListener, HotkeyStatus, decode_scancode};
 pub use nvml::{GpuTelemetrySource, NvmlReader, NvmlReport};
 pub use registers::{
     BatteryMode, DualFanTable, EcWriteStep, FanCurve, FanPoint, PerfMode, PowerLimits, PresetMode,
-    ProtocolStatus, RgbColor,
+    ProtocolStatus, RgbColor, combine_le_u16, decode_sbs_temp_c,
 };
 pub use sys::{BatteryStatus, MemoryInfo, OEM_CONFLICT_PROCESS_NAMES, PowerStatus, SystemReader};
 pub use telemetry::{

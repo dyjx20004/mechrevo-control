@@ -36,6 +36,9 @@ pub const ADDR_GPU_FAN_RPM_LO: u16 = 0x046B;
 
 pub const ADDR_BATTERY_RSOC: u16 = 0x04AB;
 pub const ADDR_BATTERY_TEMP: u16 = 0x04A2;
+pub const ADDR_BATTERY_TEMP_HI: u16 = 0x04A3;
+pub const ADDR_BATTERY_CYCLE_LO: u16 = 0x04A6;
+pub const ADDR_BATTERY_CYCLE_HI: u16 = 0x04A7;
 
 pub const ADDR_SUPPORT_BYTE2: u16 = 0x0766;
 pub const ADDR_SUPPORT_BYTE6: u16 = 0x078E;
@@ -424,6 +427,24 @@ pub fn default_fan_table(mode: PresetMode) -> DualFanTable {
 
 pub const fn combine_rpm(high: u8, low: u8) -> u16 {
     ((high as u16) << 8) | (low as u16)
+}
+
+pub const fn combine_le_u16(low: u8, high: u8) -> u16 {
+    u16::from_le_bytes([low, high])
+}
+
+/// SMBus/SBS 电池温度解码：16 位小端 0.1K -> 摄氏度（保留 1 位小数，超出 -20..=100°C 返回 None）。
+pub fn decode_sbs_temp_c(low: u8, high: u8) -> Option<f64> {
+    let raw = combine_le_u16(low, high);
+    if raw == 0 || raw == u16::MAX {
+        return None;
+    }
+    let c = (f64::from(raw) / 10.0) - 273.15;
+    if (-20.0..=100.0).contains(&c) {
+        Some((c * 10.0).round() / 10.0)
+    } else {
+        None
+    }
 }
 
 pub fn duty_percent_to_raw(duty: u8) -> Result<u8, EcBusError> {

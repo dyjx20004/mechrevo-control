@@ -11,17 +11,18 @@ use crate::error::CoreResult;
 use crate::guard::SafetyGuard;
 use crate::nvml::{GpuTelemetrySource, NvmlReport};
 use crate::registers::{
-    ADDR_AP_OEM_BYTE4, ADDR_AP_OEM_BYTE6, ADDR_BATTERY_RSOC, ADDR_BATTERY_TEMP,
-    ADDR_CPU_FAN_RPM_HI, ADDR_CPU_FAN_RPM_LO, ADDR_CPU_TEMP_CANDIDATE, ADDR_CUSTOM_MODE_FLAG,
-    ADDR_DEFAULT_PL_GAMING, ADDR_DEFAULT_PL_OFFICE, ADDR_DEFAULT_PL_TURBO, ADDR_GPU_FAN_RPM_HI,
-    ADDR_GPU_FAN_RPM_LO, ADDR_GPU_TEMP_CANDIDATE, ADDR_MAFAN_CONTROL_BYTE,
-    ADDR_MYFANCCI_MODE_INDEX, ADDR_PL1, ADDR_PL2, ADDR_PL4, ADDR_PROJECT_ID, ADDR_RGB_B,
-    ADDR_RGB_G, ADDR_RGB_R, ADDR_SINGLEKBL_ENABLE, ADDR_SUPPORT_BYTE6, ADDR_TRIGGER_BYTE,
-    BatteryMode, CUSTOM_MODE_FLAG_MASK, DualFanTable, FAN_BOOST_MASK, KEYBOARD_BRIGHTNESS_MASK,
-    KEYBOARD_BRIGHTNESS_SHIFT, KEYBOARD_POWER_DISABLE_MASK, KEYBOARD_VALID_FLAG_MASK,
-    OBSERVED_KEYBOARD_REGISTER_0X078C, PerfMode, PowerLimits, PresetMode, ProtocolStatus,
-    RAMFAN1P5_ENABLE_MASK, RAMFAN1P5_SUPPORT_MASK, RgbColor, combine_rpm, decode_fan_curve_from_ec,
-    default_fan_table, default_power_limits,
+    ADDR_AP_OEM_BYTE4, ADDR_AP_OEM_BYTE6, ADDR_BATTERY_CYCLE_HI, ADDR_BATTERY_CYCLE_LO,
+    ADDR_BATTERY_RSOC, ADDR_BATTERY_TEMP, ADDR_BATTERY_TEMP_HI, ADDR_CPU_FAN_RPM_HI,
+    ADDR_CPU_FAN_RPM_LO, ADDR_CPU_TEMP_CANDIDATE, ADDR_CUSTOM_MODE_FLAG, ADDR_DEFAULT_PL_GAMING,
+    ADDR_DEFAULT_PL_OFFICE, ADDR_DEFAULT_PL_TURBO, ADDR_GPU_FAN_RPM_HI, ADDR_GPU_FAN_RPM_LO,
+    ADDR_GPU_TEMP_CANDIDATE, ADDR_MAFAN_CONTROL_BYTE, ADDR_MYFANCCI_MODE_INDEX, ADDR_PL1, ADDR_PL2,
+    ADDR_PL4, ADDR_PROJECT_ID, ADDR_RGB_B, ADDR_RGB_G, ADDR_RGB_R, ADDR_SINGLEKBL_ENABLE,
+    ADDR_SUPPORT_BYTE6, ADDR_TRIGGER_BYTE, BatteryMode, CUSTOM_MODE_FLAG_MASK, DualFanTable,
+    FAN_BOOST_MASK, KEYBOARD_BRIGHTNESS_MASK, KEYBOARD_BRIGHTNESS_SHIFT,
+    KEYBOARD_POWER_DISABLE_MASK, KEYBOARD_VALID_FLAG_MASK, OBSERVED_KEYBOARD_REGISTER_0X078C,
+    PerfMode, PowerLimits, PresetMode, ProtocolStatus, RAMFAN1P5_ENABLE_MASK,
+    RAMFAN1P5_SUPPORT_MASK, RgbColor, combine_le_u16, combine_rpm, decode_fan_curve_from_ec,
+    decode_sbs_temp_c, default_fan_table, default_power_limits,
 };
 use crate::sys::{BatteryStatus, MemoryInfo, SystemReader};
 
@@ -35,6 +36,9 @@ pub const TELEMETRY_ADDRS: &[u16] = &[
     ADDR_GPU_FAN_RPM_LO,
     ADDR_BATTERY_RSOC,
     ADDR_BATTERY_TEMP,
+    ADDR_BATTERY_TEMP_HI,
+    ADDR_BATTERY_CYCLE_LO,
+    ADDR_BATTERY_CYCLE_HI,
     ADDR_MAFAN_CONTROL_BYTE,
     ADDR_CUSTOM_MODE_FLAG,
     ADDR_PL1,
@@ -207,7 +211,8 @@ pub struct TelemetrySnapshot {
     pub gpu_fan_rpm: u16,
     pub memory: MemoryInfo,
     pub battery: BatteryStatus,
-    pub battery_ec_temp_c: u8,
+    pub battery_ec_temp_c: Option<f64>,
+    pub battery_cycle_count: Option<u16>,
     pub ec_gpu_temp_candidate: u8,
 }
 
@@ -343,7 +348,17 @@ impl TelemetryService {
             battery: self
                 .sys_reader
                 .battery_status(Some(ec[&ADDR_BATTERY_RSOC])),
-            battery_ec_temp_c: ec[&ADDR_BATTERY_TEMP],
+            battery_ec_temp_c: decode_sbs_temp_c(
+                ec[&ADDR_BATTERY_TEMP],
+                ec[&ADDR_BATTERY_TEMP_HI],
+            ),
+            battery_cycle_count: {
+                let c = combine_le_u16(
+                    ec[&ADDR_BATTERY_CYCLE_LO],
+                    ec[&ADDR_BATTERY_CYCLE_HI],
+                );
+                (c != u16::MAX).then_some(c)
+            },
             ec_gpu_temp_candidate: gpu_candidate,
         })
     }
