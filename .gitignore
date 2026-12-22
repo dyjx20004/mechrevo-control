@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+__pycache__/
+*.pyc
+prototype/logs/
