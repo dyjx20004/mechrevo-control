@@ -84,3 +84,4 @@ cargo run -p hw-core --example hw_verify -- snapshot
 - `crates/app-ui`：GPUI 原生桌面客户端（`AppHost` 按需建窗/销毁窗口 + 系统托盘 + 5 大视图）。
 - `fixtures/protocol_parity.json`：黄金差分测试夹具。
 - `prototype/`：早期 Python 与 Web 原型（保留对照参考）。
+
