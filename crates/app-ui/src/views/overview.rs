@@ -10,8 +10,10 @@ use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits};
 
 use crate::components::radial_gauge::radial_gauge;
+use crate::components::segmented_slider::{
+    SegmentOption, section_header, segmented_slider, segmented_slider_compact,
+};
 use crate::components::sparkline::sparkline_styled;
-use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, effective_pl_for_draft};
 use crate::theme::{MONO_FONT_FAMILY, Palette, mode_atmosphere_color};
@@ -22,16 +24,6 @@ pub enum OverviewAction {
     SetRefreshRate(u32),
     ApplyProfile(String),
     GoToFanCurve,
-}
-
-fn mode_display_name(mode: Option<PerfMode>) -> &'static str {
-    match mode {
-        Some(PerfMode::Office) => "办公静音",
-        Some(PerfMode::Gaming) => "均衡游戏",
-        Some(PerfMode::Turbo) => "狂暴释放",
-        Some(PerfMode::Custom) => "自定义模式",
-        None => "未知模式",
-    }
 }
 
 pub fn render_overview<F>(store: &AppStore, palette: &Palette, on_action: F) -> AnyElement
@@ -83,21 +75,16 @@ where
         None => 1,
     };
     let mode_cb = on_action.clone();
-    let hero_mode_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "hero-mode-slider",
-            title: Some("性能模式"),
-            badge_text: Some(mode_display_name(active_mode).to_string()),
-            options: vec![
-                StepOption::simple("办公静音").with_accent(palette.success),
-                StepOption::simple("均衡游戏").with_accent(palette.accent),
-                StepOption::simple("狂暴释放").with_accent(palette.turbo),
-                StepOption::simple("自定义模式").with_accent(palette.violet),
-            ],
-            selected_index: mode_idx,
-            disabled: !can_write || busy_mode,
-            compact: true,
-        },
+    let hero_mode_slider = segmented_slider(
+        "hero-mode-seg",
+        vec![
+            SegmentOption::new("办公静音").with_icon(IconName::Leaf),
+            SegmentOption::new("均衡游戏").with_icon(IconName::Gauge),
+            SegmentOption::new("狂暴释放").with_icon(IconName::Zap),
+            SegmentOption::new("自定义").with_icon(IconName::SlidersHorizontal),
+        ],
+        mode_idx,
+        !can_write || busy_mode,
         palette,
         move |idx, cx| {
             if let Some(&mode) = mode_order.get(idx) {
@@ -128,7 +115,7 @@ where
     let mut hz_list = if dr.supported_hz.is_empty() {
         vec![60, 120, 240]
     } else {
-        dr.supported_hz.clone()
+        dr.quick_presets()
     };
     hz_list.sort_unstable();
     hz_list.dedup();
@@ -138,19 +125,14 @@ where
         .unwrap_or(hz_list.len().saturating_sub(1));
     let hz_for_cb = hz_list.clone();
     let hz_cb = on_action.clone();
-    let hero_hz_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "hero-hz-slider",
-            title: Some("屏幕刷新率"),
-            badge_text: Some(format!("{} Hz", dr.current_hz)),
-            options: hz_list
-                .iter()
-                .map(|h| StepOption::simple(format!("{h}")))
-                .collect(),
-            selected_index: cur_hz_idx,
-            disabled: false,
-            compact: true,
-        },
+    let hero_hz_slider = segmented_slider_compact(
+        "hero-hz-seg",
+        hz_list
+            .iter()
+            .map(|h| SegmentOption::new(format!("{h} Hz")))
+            .collect(),
+        cur_hz_idx,
+        false,
         palette,
         move |idx, cx| {
             if let Some(&hz) = hz_for_cb.get(idx) {
@@ -186,123 +168,86 @@ where
         .gap(px(14.));
     if palette.glow_factor > 0.0 {
         hero_card = hero_card.shadow(vec![palette.glow_shadow(
-            atmo.opacity(if palette.is_dark { 0.14 } else { 0.06 }),
-            20.0,
+            atmo.opacity(if palette.is_dark { 0.20 } else { 0.10 }),
+            24.0,
         )]);
     }
 
     hero_card = hero_card
+        .child(section_header(
+            "01",
+            "运行模式与速控",
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(if fan_boost {
+                        protocol_badge("强冷开启", BadgeTone::Danger, palette)
+                    } else {
+                        protocol_badge(
+                            if store.is_read_only() {
+                                "只读观察中"
+                            } else {
+                                "实时可控"
+                            },
+                            if store.is_read_only() {
+                                BadgeTone::Neutral
+                            } else {
+                                BadgeTone::Success
+                            },
+                            palette,
+                        )
+                    })
+                    .child(
+                        div()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(12.))
+                            .text_color(palette.fg_muted)
+                            .child(pl_summary),
+                    )
+                    .into_any_element(),
+            ),
+            palette,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().flex_1().min_w_0().child(hero_mode_slider))
+                .child(boost_btn),
+        )
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(14.))
-                .flex_wrap()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .size(px(40.))
-                                .rounded(px((palette.card_radius - 1.0).max(5.0)))
-                                .bg(atmo.opacity(0.14))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::new(IconName::Gauge).size(px(20.)).text_color(atmo)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .text_size(px(18.))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(palette.fg)
-                                                .child(mode_display_name(active_mode)),
-                                        )
-                                        .child(if fan_boost {
-                                            protocol_badge("强冷开启", BadgeTone::Danger, palette)
-                                        } else {
-                                            protocol_badge(
-                                                if store.is_read_only() {
-                                                    "只读观察中"
-                                                } else {
-                                                    "实时可控"
-                                                },
-                                                if store.is_read_only() {
-                                                    BadgeTone::Neutral
-                                                } else {
-                                                    BadgeTone::Success
-                                                },
-                                                palette,
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_family(MONO_FONT_FAMILY)
-                                        .text_color(palette.fg_muted)
-                                        .child(pl_summary),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(palette.fg_subtle)
-                                        .child("快捷方案"),
-                                )
-                                .child(profile_pills),
-                        )
-                        .child(boost_btn),
-                ),
-        )
-        .child(
-            div()
-                .flex()
                 .gap(px(12.))
                 .flex_wrap()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(340.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                        .bg(palette.surface_elevated)
-                        .child(hero_mode_slider),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(palette.fg_subtle)
+                                .child("快捷方案"),
+                        )
+                        .child(profile_pills),
                 )
                 .child(
                     div()
-                        .w(px(320.))
-                        .flex_shrink_0()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                        .bg(palette.surface_elevated)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(IconName::Monitor)
+                                .size(px(14.))
+                                .text_color(palette.fg_subtle),
+                        )
                         .child(hero_hz_slider),
                 ),
         );

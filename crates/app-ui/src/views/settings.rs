@@ -3,20 +3,21 @@
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_component::{Disableable as _, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::{AuditStatus, HotkeyStatus};
 
-use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
+use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, AuditFilter, format_hotkey_event};
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiAccent, UiGlowLevel, UiRadius, UiSurfaceTheme};
+use crate::theme::{
+    AMBIENT_GLOW_LEVELS, MONO_FONT_FAMILY, Palette, UiSkin, UiThemeMode, normalize_ambient_glow,
+};
 
 pub enum SettingsAction {
-    SetSurface(UiSurfaceTheme),
-    SetAccent(UiAccent),
-    SetRadius(UiRadius),
-    SetGlow(UiGlowLevel),
+    SetThemeMode(UiThemeMode),
+    SetSkin(UiSkin),
+    SetAmbientGlow(u8),
     ToggleAutostart(bool),
     ToggleMinimizeToTray(bool),
     ToggleQuickUnlock(bool),
@@ -93,35 +94,13 @@ where
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .size(px(32.))
-                        .rounded(px(9.))
-                        .bg(palette.accent_soft)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(IconName::Cpu).size(px(17.)).text_color(palette.accent)),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.fg)
-                        .child("设备硬件概览"),
-                ),
-        )
+        .child(section_header("02", "设备硬件概览", None, palette))
         .child(
             div()
                 .flex()
@@ -142,12 +121,96 @@ where
         );
 
     // ------------------------------------------------------------------
-    // 2. 应用与安全设置卡（4 条 Obsidian Prism 光学分段刻度滑块）
+    // 01 / 核心外观（明暗模式 / 界面皮肤 / 背景微光）
     // ------------------------------------------------------------------
-    let surface_cb = on_action.clone();
-    let accent_cb = on_action.clone();
-    let radius_cb = on_action.clone();
+    let theme_cb = on_action.clone();
+    let skin_cb = on_action.clone();
     let glow_cb = on_action.clone();
+    let cur_glow = normalize_ambient_glow(store.ambient_glow);
+    let glow_idx = AMBIENT_GLOW_LEVELS
+        .iter()
+        .position(|&g| g == cur_glow)
+        .unwrap_or(1);
+
+    let appearance_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(section_header(
+            "01",
+            "核心外观",
+            Some(protocol_badge(store.skin.label(), BadgeTone::Neutral, palette)),
+            palette,
+        ))
+        .child(setting_row(
+            "明暗模式",
+            "切换烟熏暗黑与白昼冷晶浅色系",
+            div().w(px(260.)).child(segmented_slider(
+                "opt-theme-seg",
+                vec![
+                    SegmentOption::new("深色模式").with_icon(IconName::Moon),
+                    SegmentOption::new("浅色模式").with_icon(IconName::Sun),
+                ],
+                usize::from(!store.theme_mode.is_dark()),
+                false,
+                palette,
+                move |idx, cx| {
+                    let mode = if idx == 0 {
+                        UiThemeMode::Dark
+                    } else {
+                        UiThemeMode::Light
+                    };
+                    theme_cb(SettingsAction::SetThemeMode(mode), cx);
+                },
+            )),
+            palette,
+        ))
+        .child(setting_row(
+            "界面皮肤",
+            "默认旗舰黑曜棱镜，保留多套视觉风格切换",
+            div().w(px(460.)).child(segmented_slider(
+                "opt-skin-seg",
+                UiSkin::ALL
+                    .iter()
+                    .map(|s| SegmentOption::new(s.label()))
+                    .collect(),
+                store.skin.index(),
+                false,
+                palette,
+                move |idx, cx| skin_cb(SettingsAction::SetSkin(UiSkin::from_index(idx)), cx),
+            )),
+            palette,
+        ))
+        .child(setting_row(
+            "背景微光",
+            "控制 Hero 背光、光晕与微光阴影浓度（0% 为纯黑曜）",
+            div().w(px(300.)).child(segmented_slider(
+                "opt-glow-seg",
+                AMBIENT_GLOW_LEVELS
+                    .iter()
+                    .map(|g| SegmentOption::new(format!("{g}%")))
+                    .collect(),
+                glow_idx,
+                false,
+                palette,
+                move |idx, cx| {
+                    if let Some(&g) = AMBIENT_GLOW_LEVELS.get(idx) {
+                        glow_cb(SettingsAction::SetAmbientGlow(g), cx);
+                    }
+                },
+            )),
+            palette,
+        ));
+
+    // ------------------------------------------------------------------
+    // 03 / 应用与安全
+    // ------------------------------------------------------------------
     let auto_cb = on_action.clone();
     let tray_cb = on_action.clone();
     let quick_cb = on_action.clone();
@@ -155,99 +218,6 @@ where
     let sc_ro_cb = on_action.clone();
     let sc_rw_cb = on_action.clone();
     let open_wl_cb = on_action.clone();
-
-    let surface_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "opt-surface",
-            title: Some("基础表面"),
-            badge_text: Some(store.surface_theme.label().to_string()),
-            options: UiSurfaceTheme::ALL
-                .iter()
-                .map(|s| StepOption::simple(s.short_label()).with_sublabel(s.description()))
-                .collect(),
-            selected_index: store.surface_theme.index(),
-            disabled: false,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| surface_cb(SettingsAction::SetSurface(UiSurfaceTheme::from_index(idx)), cx),
-    );
-
-    let accent_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "opt-accent",
-            title: Some("工业强调色"),
-            badge_text: Some(store.accent.label().to_string()),
-            options: UiAccent::ALL
-                .iter()
-                .map(|a| StepOption::simple(a.label()).with_accent(a.color(palette.is_dark)))
-                .collect(),
-            selected_index: store.accent.index(),
-            disabled: false,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| accent_cb(SettingsAction::SetAccent(UiAccent::from_index(idx)), cx),
-    );
-
-    let radius_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "opt-radius",
-            title: Some("全局圆角"),
-            badge_text: Some(store.radius.label().to_string()),
-            options: UiRadius::ALL
-                .iter()
-                .map(|r| StepOption::simple(r.label()))
-                .collect(),
-            selected_index: store.radius.index(),
-            disabled: false,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| radius_cb(SettingsAction::SetRadius(UiRadius::from_index(idx)), cx),
-    );
-
-    let glow_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "opt-glow",
-            title: Some("环境光浓度"),
-            badge_text: Some(store.glow.label().to_string()),
-            options: UiGlowLevel::ALL
-                .iter()
-                .map(|g| StepOption::simple(g.label()))
-                .collect(),
-            selected_index: store.glow.index(),
-            disabled: false,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| glow_cb(SettingsAction::SetGlow(UiGlowLevel::from_index(idx)), cx),
-    );
-
-    let optical_panel = div()
-        .w_full()
-        .p(px(16.))
-        .rounded(px((palette.card_radius - 2.0).max(4.0)))
-        .bg(palette.surface_elevated)
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .gap(px(20.))
-                .flex_wrap()
-                .child(div().flex_1().min_w(px(300.)).child(surface_slider))
-                .child(div().flex_1().min_w(px(300.)).child(accent_slider)),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(20.))
-                .flex_wrap()
-                .child(div().flex_1().min_w(px(300.)).child(radius_slider))
-                .child(div().flex_1().min_w(px(300.)).child(glow_slider)),
-        );
 
     let prefs_card = div()
         .w_full()
@@ -259,45 +229,30 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(Icon::new(IconName::Settings2).size(px(18.)).text_color(palette.accent))
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("应用与安全设置"),
-                        ),
-                )
-                .child(
-                    Button::new("set-open-wl")
-                        .small()
-                        .secondary()
-                        .icon(if store.is_read_only() {
-                            IconName::Lock
-                        } else {
-                            IconName::LockOpen
-                        })
-                        .label(if store.is_hard_read_only() {
-                            "如何开启可写模式"
-                        } else if store.is_read_only() {
-                            "解锁硬件控制"
-                        } else {
-                            "管理写入权限"
-                        })
-                        .on_click(move |_, _, cx| open_wl_cb(SettingsAction::OpenWriteLock, cx)),
-                ),
-        )
-        .child(optical_panel)
+        .child(section_header(
+            "03",
+            "应用与安全",
+            Some(
+                Button::new("set-open-wl")
+                    .small()
+                    .secondary()
+                    .icon(if store.is_read_only() {
+                        IconName::Lock
+                    } else {
+                        IconName::LockOpen
+                    })
+                    .label(if store.is_hard_read_only() {
+                        "如何开启可写模式"
+                    } else if store.is_read_only() {
+                        "解锁硬件控制"
+                    } else {
+                        "管理写入权限"
+                    })
+                    .on_click(move |_, _, cx| open_wl_cb(SettingsAction::OpenWriteLock, cx))
+                    .into_any_element(),
+            ),
+            palette,
+        ))
         .child(
             Switch::new("set-autostart")
                 .checked(store.autostart_enabled)
@@ -373,62 +328,58 @@ where
         );
 
     // ------------------------------------------------------------------
-    // 3. 高级诊断与审计（默认折叠）
+    // 04 / 高级诊断与审计（默认折叠）
     // ------------------------------------------------------------------
     let toggle_diag_cb = on_action.clone();
     let mut diag_section = div()
         .w_full()
-        .p(px(18.))
+        .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(Icon::new(IconName::Wrench).size(px(17.)).text_color(palette.fg_muted))
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("高级诊断与操作审计"),
-                        )
-                        .child(protocol_badge(
-                            if store.advanced_diag_open { "已展开" } else { "默认收起" },
-                            BadgeTone::Neutral,
-                            palette,
-                        )),
-                )
-                .child(
-                    Button::new("set-toggle-diag")
-                        .small()
-                        .secondary()
-                        .icon(if store.advanced_diag_open {
-                            IconName::ChevronDown
+        .child(section_header(
+            "04",
+            "高级诊断与操作审计",
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(protocol_badge(
+                        if store.advanced_diag_open {
+                            "已展开"
                         } else {
-                            IconName::ChevronRight
-                        })
-                        .label(if store.advanced_diag_open {
-                            "收起详情"
-                        } else {
-                            "展开诊断"
-                        })
-                        .on_click(move |_, _, cx| {
-                            toggle_diag_cb(SettingsAction::ToggleAdvancedDiag, cx)
-                        }),
-                ),
-        );
+                            "默认收起"
+                        },
+                        BadgeTone::Neutral,
+                        palette,
+                    ))
+                    .child(
+                        Button::new("set-toggle-diag")
+                            .small()
+                            .secondary()
+                            .icon(if store.advanced_diag_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label(if store.advanced_diag_open {
+                                "收起详情"
+                            } else {
+                                "展开诊断"
+                            })
+                            .on_click(move |_, _, cx| {
+                                toggle_diag_cb(SettingsAction::ToggleAdvancedDiag, cx)
+                            }),
+                    )
+                    .into_any_element(),
+            ),
+            palette,
+        ));
 
     if store.advanced_diag_open {
         diag_section = diag_section.child(render_advanced_diag_body(store, palette, on_action));
@@ -438,9 +389,46 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
+        .child(appearance_card)
         .child(hw_card)
         .child(prefs_card)
         .child(diag_section)
+        .into_any_element()
+}
+
+fn setting_row(
+    title: &'static str,
+    desc: &'static str,
+    control: impl IntoElement,
+    palette: &Palette,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .flex_wrap()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .min_w(px(220.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.fg_subtle)
+                        .child(desc),
+                ),
+        )
+        .child(control)
         .into_any_element()
 }
 

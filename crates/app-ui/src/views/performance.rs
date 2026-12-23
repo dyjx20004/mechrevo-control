@@ -11,7 +11,9 @@ use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits, PresetMode, default_power_limits};
 use hw_core::validate_power_limits;
 
-use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
+use crate::components::segmented_slider::{
+    SegmentOption, section_header, segmented_slider, stepper_pill,
+};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, PerfSubTab};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -49,31 +51,29 @@ where
     M: Fn(Point<Pixels>, Bounds<Pixels>, &mut Window, &mut App) + 'static,
     U: Fn(&mut Window, &mut App) + 'static,
 {
-    // 顶部简洁分段 Tab
-    let mut subtab_bar = div()
-        .p(px(4.))
-        .rounded(px(12.))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
-        .gap(px(4.));
-
-    for sub in PerfSubTab::ALL {
-        let active = store.perf_subtab == sub;
-        let cb = on_action.clone();
-        subtab_bar = subtab_bar.child(
-            if active {
-                Button::new(("perf-sub", sub as usize)).primary()
-            } else {
-                Button::new(("perf-sub", sub as usize)).ghost()
+    // 顶部子页签 SegmentedSlider
+    let subtab_cb = on_action.clone();
+    let subtab_idx = match store.perf_subtab {
+        PerfSubTab::ModesAndPower => 0,
+        PerfSubTab::FanCurve => 1,
+        PerfSubTab::Profiles => 2,
+    };
+    let subtab_bar = div().w(px(420.)).child(segmented_slider(
+        "perf-sub-seg",
+        vec![
+            SegmentOption::new("模式与功耗墙"),
+            SegmentOption::new("16 档风扇曲线"),
+            SegmentOption::new("场景方案"),
+        ],
+        subtab_idx,
+        false,
+        palette,
+        move |idx, cx| {
+            if let Some(&sub) = PerfSubTab::ALL.get(idx) {
+                subtab_cb(PerfAction::SwitchSubTab(sub), cx);
             }
-            .small()
-            .label(sub.label())
-            .on_click(move |_, _, cx| cb(PerfAction::SwitchSubTab(sub), cx)),
-        );
-    }
+        },
+    ));
 
     let body = match store.perf_subtab {
         PerfSubTab::ModesAndPower => {
@@ -175,37 +175,6 @@ where
     };
 
     let mode_cb = on_action.clone();
-    let mode_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "perf-mode-slider",
-            title: Some("运行档位"),
-            badge_text: Some(cur_title.to_string()),
-            options: vec![
-                StepOption::simple("办公静音")
-                    .with_sublabel("35 / 35 / 70W")
-                    .with_accent(palette.success),
-                StepOption::simple("均衡游戏")
-                    .with_sublabel("65 / 65 / 100W")
-                    .with_accent(palette.accent),
-                StepOption::simple("狂暴释放")
-                    .with_sublabel("90 / 90 / 100W")
-                    .with_accent(palette.turbo),
-                StepOption::simple("自定义模式")
-                    .with_sublabel("自由功耗与曲线")
-                    .with_accent(palette.violet),
-            ],
-            selected_index: selected_idx,
-            disabled: !can_write || busy,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| {
-            if let Some(&mode) = modes_order.get(idx) {
-                mode_cb(PerfAction::SelectMode(mode), cx);
-            }
-        },
-    );
-
     let mode_master_card = div()
         .w_full()
         .p(px(20.))
@@ -216,96 +185,83 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
+        .child(section_header(
+            "01",
+            "性能模式",
+            Some(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(px(12.))
+                    .text_color(palette.fg_muted)
+                    .child(ref_text)
+                    .into_any_element(),
+            ),
+            palette,
+        ))
+        .child(segmented_slider(
+            "perf-mode-seg",
+            vec![
+                SegmentOption::new("办公静音").with_icon(IconName::Leaf),
+                SegmentOption::new("均衡游戏").with_icon(IconName::Gauge),
+                SegmentOption::new("狂暴释放").with_icon(IconName::Zap),
+                SegmentOption::new("自定义模式").with_icon(IconName::SlidersHorizontal),
+            ],
+            selected_idx,
+            !can_write || busy,
+            palette,
+            move |idx, cx| {
+                if let Some(&mode) = modes_order.get(idx) {
+                    mode_cb(PerfAction::SelectMode(mode), cx);
+                }
+            },
+        ))
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .size(px(34.))
-                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                                .bg(cur_accent.opacity(0.14))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::new(cur_icon).size(px(17.)).text_color(cur_accent)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.fg)
-                                        .child("性能模式主控"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.fg_muted)
-                                        .child(cur_desc),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .font_family(MONO_FONT_FAMILY)
-                        .text_size(px(12.))
-                        .text_color(palette.fg_muted)
-                        .child(ref_text),
-                ),
-        )
-        .child(
-            div()
-                .p(px(16.))
-                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
                 .bg(palette.surface_elevated)
-                .child(mode_slider),
+                .text_size(px(12.))
+                .text_color(palette.fg_muted)
+                .child(Icon::new(cur_icon).size(px(14.)).text_color(cur_accent))
+                .child(format!("{cur_title} · {cur_desc}")),
         );
 
-    // 自定义 CPU 功耗墙工作区
+    // 02 / 自定义 CPU 功耗墙工作区
     let draft = store
         .draft_pl
         .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 });
     let pl_check = validate_power_limits(draft.pl1, draft.pl2, draft.pl4);
 
-    let mut template_bar = div().flex().items_center().gap(px(8.)).flex_wrap();
-    for (idx, label, preset) in [
-        (
-            0usize,
-            "静音 35/35/70W",
-            PowerLimits { pl1: 35, pl2: 35, pl4: 70 },
-        ),
-        (
-            1usize,
-            "平衡甜点 55/65/90W",
-            PowerLimits { pl1: 55, pl2: 65, pl4: 90 },
-        ),
-        (
-            2usize,
-            "狂暴满血 90/90/100W",
-            PowerLimits { pl1: 90, pl2: 90, pl4: 100 },
-        ),
-    ] {
-        let cb = on_action.clone();
-        template_bar = template_bar.child(
-            Button::new(("pl-tpl", idx))
-                .xsmall()
-                .secondary()
-                .label(label)
-                .on_click(move |_, _, cx| cb(PerfAction::ApplyPlPreset(preset), cx)),
-        );
-    }
+    let tpl_presets = [
+        PowerLimits { pl1: 35, pl2: 35, pl4: 70 },
+        PowerLimits { pl1: 55, pl2: 65, pl4: 90 },
+        PowerLimits { pl1: 90, pl2: 90, pl4: 100 },
+    ];
+    let tpl_idx = tpl_presets
+        .iter()
+        .position(|p| *p == draft)
+        .unwrap_or(1);
+    let tpl_cb = on_action.clone();
+    let template_bar = div().w(px(450.)).child(segmented_slider(
+        "pl-tpl-seg",
+        vec![
+            SegmentOption::new("静音 35/35/70W"),
+            SegmentOption::new("平衡 55/65/90W"),
+            SegmentOption::new("满血 90/90/100W"),
+        ],
+        tpl_idx,
+        false,
+        palette,
+        move |idx, cx| {
+            if let Some(&preset) = tpl_presets.get(idx) {
+                tpl_cb(PerfAction::ApplyPlPreset(preset), cx);
+            }
+        },
+    ));
 
     let slider_row = |which: u8,
                       label: &'static str,
@@ -319,6 +275,11 @@ where
             format!("{addr} · 15–{max_w}W")
         } else {
             format!("范围 15–{max_w}W")
+        };
+        let step_id = match which {
+            1 => "pl1-step",
+            2 => "pl2-step",
+            _ => "pl4-step",
         };
         div()
             .flex()
@@ -349,46 +310,15 @@ where
                                     .child(hint),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                Button::new(("pl-dec", which as usize))
-                                    .xsmall()
-                                    .secondary()
-                                    .label("-1")
-                                    .disabled(val <= 15)
-                                    .on_click(move |_, _, cx| {
-                                        dec_cb(PerfAction::AdjustPl { which, delta: -1 }, cx)
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(9.))
-                                    .py(px(2.5))
-                                    .rounded(px(999.))
-                                    .bg(palette.accent_soft)
-                                    .flex()
-                                    .justify_center()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.accent)
-                                    .child(format!("{val} W")),
-                            )
-                            .child(
-                                Button::new(("pl-inc", which as usize))
-                                    .xsmall()
-                                    .secondary()
-                                    .label("+1")
-                                    .disabled(val >= max_w)
-                                    .on_click(move |_, _, cx| {
-                                        inc_cb(PerfAction::AdjustPl { which, delta: 1 }, cx)
-                                    }),
-                            ),
-                    ),
+                    .child(stepper_pill(
+                        step_id,
+                        format!("{val} W"),
+                        val > 15,
+                        val < max_w,
+                        palette,
+                        move |cx| dec_cb(PerfAction::AdjustPl { which, delta: -1 }, cx),
+                        move |cx| inc_cb(PerfAction::AdjustPl { which, delta: 1 }, cx),
+                    )),
             )
             .child(div().px(px(6.)).child(Slider::new(state).horizontal()))
     };
@@ -400,39 +330,30 @@ where
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
         .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("自定义 CPU 功耗墙"),
-                        )
-                        .children(if store.draft_pl_dirty {
-                            Some(protocol_badge("待应用", BadgeTone::Warning, palette))
-                        } else {
-                            None
-                        }),
-                )
-                .child(template_bar),
-        )
+        .child(section_header(
+            "02",
+            "自定义 CPU 功耗墙",
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(if store.draft_pl_dirty {
+                        Some(protocol_badge("待应用", BadgeTone::Warning, palette))
+                    } else {
+                        None
+                    })
+                    .child(template_bar)
+                    .into_any_element(),
+            ),
+            palette,
+        ))
         .child(slider_row(1, "PL1 长时稳定功耗 (SPL)", "0x0783", draft.pl1, 90, pl1_slider))
         .child(slider_row(2, "PL2 短时加速功耗 (SPPT)", "0x0784", draft.pl2, 90, pl2_slider))
         .child(slider_row(4, "PL4 瞬时峰值功耗 (FPPT)", "0x0785", draft.pl4, 100, pl4_slider));

@@ -5,7 +5,9 @@ pub mod kpi_card;
 pub mod led_meter;
 pub mod osd;
 pub mod radial_gauge;
+pub mod segmented_slider;
 pub mod sparkline;
+#[allow(dead_code)]
 pub mod stepped_slider;
 pub mod toast;
 pub mod write_lock_dialog;

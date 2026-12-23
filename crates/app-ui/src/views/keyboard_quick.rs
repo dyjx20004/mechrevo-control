@@ -1,12 +1,11 @@
-//! 键盘与热键视图：5 档分段刻度亮度滑块 + 背光开关 + RGB 只读拦截说明 + WMI 热键与 OSD 开关。
+//! 键盘与热键视图：2 档背光开关 `SegmentedSlider` + 5 档亮度 `SegmentedSlider` + WMI 热键与 OSD 开关。
 
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, Icon};
 use gpui_kit_assets::IconName;
 use hw_core::HotkeyStatus;
 
-use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
+use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, format_hotkey_event};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -66,103 +65,8 @@ where
             ));
     }
 
-    let toggle_cb = on_action.clone();
+    let power_cb = on_action.clone();
     let level_cb = on_action.clone();
-    let badge_text = if !cur_enabled {
-        "已关闭".to_string()
-    } else {
-        format!("{cur_brightness} / 4 档")
-    };
-    let brightness_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "kb-lvl-slider",
-            title: Some("亮度档位（0–4 档）"),
-            badge_text: Some(badge_text),
-            options: vec![
-                StepOption::simple("关闭").with_sublabel("0x078C Bit1 熄灭背光"),
-                StepOption::simple("1 档").with_sublabel("低亮柔光 · 暗室适用"),
-                StepOption::simple("2 档").with_sublabel("中低亮度"),
-                StepOption::simple("3 档").with_sublabel("均衡推荐亮度"),
-                StepOption::simple("4 档").with_sublabel("最大背光亮度"),
-            ],
-            selected_index: selected_step,
-            disabled: !ctrl_enabled,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| {
-            let enabled = idx != 0;
-            let brightness = (idx as u8).min(4);
-            level_cb(
-                KeyboardQuickAction::SetKeyboardBasic {
-                    enabled,
-                    brightness,
-                },
-                cx,
-            );
-        },
-    );
-
-    let kb_controls = div()
-        .p(px(16.))
-        .rounded(px((palette.card_radius - 2.0).max(4.0)))
-        .bg(palette.surface_elevated)
-        .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("背光总开关"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(palette.fg_subtle)
-                                .child(if can_write {
-                                    "直接控制 0x078C Bit1（开关已实机验证通过）"
-                                } else {
-                                    "请先在顶栏点击「解锁控制」后再调节开关与亮度"
-                                }),
-                        ),
-                )
-                .child(
-                    Switch::new("kb-power-switch")
-                        .checked(cur_enabled)
-                        .disabled(!ctrl_enabled)
-                        .label(if cur_enabled { "开启" } else { "关闭" })
-                        .on_change(move |checked, _, cx| {
-                            toggle_cb(
-                                KeyboardQuickAction::SetKeyboardBasic {
-                                    enabled: *checked,
-                                    brightness: cur_brightness,
-                                },
-                                cx,
-                            );
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .pt(px(12.))
-                .border_t_1()
-                .border_color(palette.border)
-                .child(brightness_slider),
-        );
 
     let kb_card = div()
         .w_full()
@@ -174,59 +78,111 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
+        .child(section_header(
+            "01",
+            "单区键盘背光",
+            Some(protocol_badge("已验证 0x078C", BadgeTone::Success, palette)),
+            palette,
+        ))
+        .child(kb_metrics)
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap(px(12.))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .size(px(34.))
-                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                                .bg(palette.accent_soft)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(IconName::Keyboard)
-                                        .size(px(17.))
-                                        .text_color(palette.accent),
-                                ),
-                        )
+                        .justify_between()
+                        .gap(px(16.))
+                        .flex_wrap()
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.))
+                                .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.fg)
-                                        .child("单区键盘背光"),
+                                        .child("背光总开关"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.fg_muted)
-                                        .child("0x078C 开关与 0–4 档亮度已开放；RGB 调色保持只读拦截"),
+                                        .text_size(px(11.5))
+                                        .text_color(palette.fg_subtle)
+                                        .child(if can_write {
+                                            "直接控制 0x078C Bit1（开关已实机验证通过）"
+                                        } else {
+                                            "请先在顶栏点击「解锁控制」后再调节开关与亮度"
+                                        }),
                                 ),
+                        )
+                        .child(
+                            div().w(px(220.)).child(segmented_slider(
+                                "kb-power-seg",
+                                vec![
+                                    SegmentOption::new("关闭"),
+                                    SegmentOption::new("开启").with_icon(IconName::Sparkles),
+                                ],
+                                usize::from(cur_enabled),
+                                !ctrl_enabled,
+                                palette,
+                                move |idx, cx| {
+                                    power_cb(
+                                        KeyboardQuickAction::SetKeyboardBasic {
+                                            enabled: idx == 1,
+                                            brightness: cur_brightness,
+                                        },
+                                        cx,
+                                    );
+                                },
+                            )),
                         ),
                 )
-                .child(protocol_badge("已验证 0x078C", BadgeTone::Success, palette)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.fg)
+                                .child("亮度档位（0–4 档）"),
+                        )
+                        .child(segmented_slider(
+                            "kb-lvl-seg",
+                            vec![
+                                SegmentOption::new("0 (关)"),
+                                SegmentOption::new("1 档"),
+                                SegmentOption::new("2 档"),
+                                SegmentOption::new("3 档"),
+                                SegmentOption::new("4 档"),
+                            ],
+                            selected_step,
+                            !ctrl_enabled,
+                            palette,
+                            move |idx, cx| {
+                                level_cb(
+                                    KeyboardQuickAction::SetKeyboardBasic {
+                                        enabled: idx != 0,
+                                        brightness: (idx as u8).min(4),
+                                    },
+                                    cx,
+                                );
+                            },
+                        )),
+                ),
         )
-        .child(kb_metrics)
-        .child(kb_controls)
         .child(
             div()
                 .px(px(12.))
                 .py(px(9.))
-                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .rounded(px(8.))
                 .bg(palette.surface_elevated)
                 .text_size(px(12.))
                 .text_color(palette.fg_muted)
@@ -258,31 +214,12 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Sparkles)
-                                .size(px(18.))
-                                .text_color(palette.violet),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("WMI 热键与 OSD 轻提示"),
-                        ),
-                )
-                .child(protocol_badge(hk_label, hk_tone, palette)),
-        )
+        .child(section_header(
+            "02",
+            "WMI 热键与 OSD 轻提示",
+            Some(protocol_badge(hk_label, hk_tone, palette)),
+            palette,
+        ))
         .child(
             div()
                 .flex()
@@ -323,9 +260,6 @@ where
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .pt(px(8.))
-                .border_t_1()
-                .border_color(palette.border)
                 .child(hotkey_row("Fn + 性能模式键", "循环切换办公 / 均衡 / 狂暴模式", "实时同步界面与托盘", palette))
                 .child(hotkey_row("一键强冷键", "开启或关闭全速风扇散热", "同步强冷状态指示", palette))
                 .child(hotkey_row("键盘亮度键", "调整单区背光亮度 0–4 档", "弹出档位 OSD 提示", palette))
@@ -346,7 +280,7 @@ fn metric_tile(label: &'static str, value: String, palette: &Palette) -> AnyElem
         .flex_1()
         .min_w_0()
         .p(px(13.))
-        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .rounded(px(8.))
         .bg(palette.surface_elevated)
         .flex()
         .flex_col()
@@ -377,7 +311,7 @@ fn hotkey_row(
         .gap(px(12.))
         .px(px(10.))
         .py(px(7.))
-        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .rounded(px(8.))
         .bg(palette.surface_elevated)
         .text_size(px(12.))
         .child(
@@ -390,7 +324,7 @@ fn hotkey_row(
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(6.))
-                        .bg(palette.card_hover)
+                        .bg(palette.pill_active_bg)
                         .font_family(MONO_FONT_FAMILY)
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)

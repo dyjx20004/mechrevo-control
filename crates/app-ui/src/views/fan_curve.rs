@@ -11,6 +11,7 @@ use hw_core::registers::{FAN_UNUSED_TEMP, PresetMode, default_fan_table};
 use hw_core::validate_fan_curve;
 
 use crate::components::fan_curve_canvas::{FanCurveCanvasProps, render_fan_curve_canvas};
+use crate::components::segmented_slider::{SegmentOption, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, FanSide};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -62,15 +63,14 @@ where
     let validation_err = cpu_check.err().or_else(|| gpu_check.err());
 
     // 顶部工具栏
-    let side_cpu = on_action.clone();
-    let side_gpu = on_action.clone();
+    let side_cb = on_action.clone();
     let load_ref = on_action.clone();
     let toggle_cb = on_action.clone();
 
     let mut toolbar = div()
         .w_full()
         .p(px(14.))
-        .rounded(px(12.))
+        .rounded(px(palette.card_radius))
         .bg(palette.card)
         .border_1()
         .border_color(palette.border)
@@ -83,28 +83,26 @@ where
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .child(
-                    if draft.side == FanSide::Cpu {
-                        Button::new("fan-side-cpu").primary()
-                    } else {
-                        Button::new("fan-side-cpu").secondary()
-                    }
-                    .small()
-                    .label("CPU 主风扇")
-                    .on_click(move |_, _, cx| side_cpu(FanCurveAction::SwitchSide(FanSide::Cpu), cx)),
-                )
-                .child(
-                    if draft.side == FanSide::Gpu {
-                        Button::new("fan-side-gpu").primary()
-                    } else {
-                        Button::new("fan-side-gpu").secondary()
-                    }
-                    .small()
-                    .label("GPU 副风扇")
-                    .on_click(move |_, _, cx| side_gpu(FanCurveAction::SwitchSide(FanSide::Gpu), cx)),
-                )
-                .child(div().w(px(1.)).h(px(20.)).bg(palette.border).mx(px(4.)))
+                .gap(px(10.))
+                .child(div().w(px(240.)).child(segmented_slider(
+                    "fan-side-seg",
+                    vec![
+                        SegmentOption::new("CPU 主风扇"),
+                        SegmentOption::new("GPU 副风扇"),
+                    ],
+                    usize::from(draft.side == FanSide::Gpu),
+                    false,
+                    palette,
+                    move |idx, cx| {
+                        let side = if idx == 0 {
+                            FanSide::Cpu
+                        } else {
+                            FanSide::Gpu
+                        };
+                        side_cb(FanCurveAction::SwitchSide(side), cx);
+                    },
+                )))
+                .child(div().w(px(1.)).h(px(20.)).bg(palette.border).mx(px(2.)))
                 .child(
                     div()
                         .text_size(px(12.))
@@ -282,7 +280,7 @@ where
         .p(px(14.))
         .pb(px(16.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()

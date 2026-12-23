@@ -81,12 +81,9 @@ impl AppHost {
             audit_path_display,
         );
         store.window_hidden = start_minimized;
-        store.surface_theme = prefs.surface_theme;
-        store.accent = prefs.accent;
-        store.radius = prefs.radius;
-        store.glow = prefs.glow;
         store.skin = prefs.skin;
-        store.theme_mode = prefs.surface_theme.theme_mode();
+        store.theme_mode = prefs.theme;
+        store.ambient_glow = prefs.ambient_glow;
         store.auto_refresh_on_power = prefs.auto_refresh_on_power;
         store.ac_refresh_hz = prefs.ac_refresh_hz;
         store.dc_refresh_hz = prefs.dc_refresh_hz;
@@ -157,12 +154,9 @@ impl AppHost {
 
     pub fn save_prefs(&self) {
         UiPrefs {
-            surface_theme: self.store.surface_theme,
-            accent: self.store.accent,
-            radius: self.store.radius,
-            glow: self.store.glow,
             skin: self.store.skin,
-            theme: self.store.surface_theme.theme_mode(),
+            theme: self.store.theme_mode,
+            ambient_glow: self.store.ambient_glow,
             minimize_to_tray: self.store.minimize_to_tray,
             last_tab: self.store.active_tab,
             auto_refresh_on_power: self.store.auto_refresh_on_power,
@@ -821,11 +815,10 @@ impl Render for MechrevoApp {
             }
         }
         let store_ref = &self.host.read(cx).store;
-        let palette = Palette::build(
-            store_ref.surface_theme,
-            store_ref.accent,
-            store_ref.radius,
-            store_ref.glow,
+        let palette = Palette::for_skin_glow(
+            store_ref.skin,
+            store_ref.theme_mode,
+            store_ref.ambient_glow,
         );
         let active_tab = store_ref.active_tab;
         let is_offline = store_ref.offline_error.is_some();
@@ -1000,7 +993,7 @@ impl Render for MechrevoApp {
         } else {
             "控制已解锁"
         };
-        let is_dark = store_ref.surface_theme.is_dark();
+        let is_dark = store_ref.theme_mode.is_dark();
         let theme_h = host_entity.clone();
         let side_wl_h = host_entity.clone();
         let side_inp = self.unlock_input.clone();
@@ -1038,17 +1031,14 @@ impl Render for MechrevoApp {
                         .small()
                         .ghost()
                         .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                        .label(if is_dark { "白昼冷晶" } else { "深空黑曜" })
+                        .label(if is_dark { "浅色模式" } else { "深色模式" })
                         .on_click(move |_, _, cx| {
                             theme_h.update(cx, |host, cx| {
-                                let next = host.store.surface_theme.toggle_polarity();
-                                host.store.surface_theme = next;
-                                host.store.theme_mode = next.theme_mode();
+                                host.store.theme_mode = host.store.theme_mode.toggle();
                                 apply_to_gpui(
-                                    host.store.surface_theme,
-                                    host.store.accent,
-                                    host.store.radius,
-                                    host.store.glow,
+                                    host.store.skin,
+                                    host.store.theme_mode,
+                                    host.store.ambient_glow,
                                     cx,
                                 );
                                 host.save_prefs();
@@ -1482,50 +1472,34 @@ impl Render for MechrevoApp {
                 let h = host_entity.clone();
                 render_settings(store_ref, &palette, move |act, cx| {
                     h.update(cx, |host, cx| match act {
-                        SettingsAction::SetSurface(surface) => {
-                            host.store.surface_theme = surface;
-                            host.store.theme_mode = surface.theme_mode();
+                        SettingsAction::SetThemeMode(mode) => {
+                            host.store.theme_mode = mode;
                             apply_to_gpui(
-                                host.store.surface_theme,
-                                host.store.accent,
-                                host.store.radius,
-                                host.store.glow,
+                                host.store.skin,
+                                host.store.theme_mode,
+                                host.store.ambient_glow,
                                 cx,
                             );
                             host.save_prefs();
                             cx.notify();
                         }
-                        SettingsAction::SetAccent(accent) => {
-                            host.store.accent = accent;
+                        SettingsAction::SetSkin(skin) => {
+                            host.store.skin = skin;
                             apply_to_gpui(
-                                host.store.surface_theme,
-                                host.store.accent,
-                                host.store.radius,
-                                host.store.glow,
+                                host.store.skin,
+                                host.store.theme_mode,
+                                host.store.ambient_glow,
                                 cx,
                             );
                             host.save_prefs();
                             cx.notify();
                         }
-                        SettingsAction::SetRadius(radius) => {
-                            host.store.radius = radius;
+                        SettingsAction::SetAmbientGlow(glow) => {
+                            host.store.ambient_glow = glow;
                             apply_to_gpui(
-                                host.store.surface_theme,
-                                host.store.accent,
-                                host.store.radius,
-                                host.store.glow,
-                                cx,
-                            );
-                            host.save_prefs();
-                            cx.notify();
-                        }
-                        SettingsAction::SetGlow(glow) => {
-                            host.store.glow = glow;
-                            apply_to_gpui(
-                                host.store.surface_theme,
-                                host.store.accent,
-                                host.store.radius,
-                                host.store.glow,
+                                host.store.skin,
+                                host.store.theme_mode,
+                                host.store.ambient_glow,
                                 cx,
                             );
                             host.save_prefs();

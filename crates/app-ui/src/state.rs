@@ -17,7 +17,7 @@ use crate::color_profile::ColorProfileState;
 use crate::components::osd::OsdState;
 use crate::display::DisplayRefreshState;
 use crate::profiles::UserProfile;
-use crate::theme::{UiAccent, UiGlowLevel, UiRadius, UiSkin, UiSurfaceTheme, UiThemeMode};
+use crate::theme::{UiSkin, UiThemeMode, default_ambient_glow};
 
 pub const HISTORY_CAPACITY: usize = 60;
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
@@ -81,6 +81,7 @@ pub enum PerfSubTab {
 impl PerfSubTab {
     pub const ALL: [PerfSubTab; 3] = [Self::ModesAndPower, Self::FanCurve, Self::Profiles];
 
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::ModesAndPower => "模式与功耗墙",
@@ -98,6 +99,7 @@ pub enum FanSide {
 }
 
 impl FanSide {
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cpu => "CPU 主风扇",
@@ -118,6 +120,7 @@ pub enum AuditFilter {
 impl AuditFilter {
     pub const ALL: [AuditFilter; 4] = [Self::All, Self::Ok, Self::Denied, Self::Error];
 
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
@@ -248,14 +251,9 @@ impl FanDraftState {
 /// 应用全局状态模型（仅在 GPUI 主线程读写）。
 pub struct AppStore {
     pub active_tab: NavTab,
-    pub surface_theme: UiSurfaceTheme,
-    pub accent: UiAccent,
-    pub radius: UiRadius,
-    pub glow: UiGlowLevel,
-    #[allow(dead_code)]
     pub skin: UiSkin,
-    #[allow(dead_code)]
     pub theme_mode: UiThemeMode,
+    pub ambient_glow: u8,
     pub minimize_to_tray: bool,
     pub window_hidden: bool,
     pub is_mock: bool,
@@ -325,16 +323,9 @@ impl AppStore {
     ) -> Self {
         Self {
             active_tab,
-            surface_theme: if theme_mode.is_dark() {
-                UiSurfaceTheme::Obsidian
-            } else {
-                UiSurfaceTheme::CrystalLight
-            },
-            accent: UiAccent::Cobalt,
-            radius: UiRadius::Standard,
-            glow: UiGlowLevel::Subtle,
-            skin: UiSkin::IceBlade,
+            skin: UiSkin::Obsidian,
             theme_mode,
+            ambient_glow: default_ambient_glow(),
             minimize_to_tray,
             window_hidden: false,
             is_mock,

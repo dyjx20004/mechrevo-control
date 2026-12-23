@@ -10,7 +10,6 @@ pub struct DisplayRefreshState {
 
 impl DisplayRefreshState {
     /// 从当前分辨率支持的刷新率列表中挑选常用快捷档位（如 60 / 120 / 240 Hz）。
-    #[allow(dead_code)]
     pub fn quick_presets(&self) -> Vec<u32> {
         let preferred = [60u32, 120, 240];
         let mut out: Vec<u32> = preferred

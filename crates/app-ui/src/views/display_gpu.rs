@@ -1,4 +1,4 @@
-//! 显示与显卡视图：分段刻度刷新率滑块、原厂 ICC 色彩校色与独显 dGPU 周期重置。
+//! 显示与显卡视图：分段胶囊滑块（刷新率 / 色彩校色）+ dGPU 周期。
 
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -6,7 +6,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 
-use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
+use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -42,29 +42,12 @@ where
         .iter()
         .position(|&h| h == dr.current_hz)
         .unwrap_or(hz_list.len().saturating_sub(1));
-    let hz_options: Vec<StepOption> = hz_list
-        .iter()
-        .map(|h| StepOption::simple(format!("{h} Hz")))
-        .collect();
     let hz_for_cb = hz_list.clone();
     let hz_cb = on_action.clone();
-    let hz_slider = render_stepped_slider(
-        SteppedSliderProps {
-            id_prefix: "dg-hz-slider",
-            title: Some("目标刷新率"),
-            badge_text: Some(format!("{} Hz", dr.current_hz)),
-            options: hz_options,
-            selected_index: cur_hz_idx,
-            disabled: false,
-            compact: false,
-        },
-        palette,
-        move |idx, cx| {
-            if let Some(&hz) = hz_for_cb.get(idx) {
-                hz_cb(DisplayGpuAction::SetRefreshRate(hz), cx);
-            }
-        },
-    );
+    let hz_options: Vec<SegmentOption> = hz_list
+        .iter()
+        .map(|h| SegmentOption::new(format!("{h} Hz")))
+        .collect();
 
     let power_cb = on_action.clone();
     let mode_cb = on_action.clone();
@@ -77,86 +60,52 @@ where
         .border_color(palette.border)
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(14.))
+        .child(section_header(
+            "01",
+            "屏幕刷新率",
+            Some(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.fg)
+                            .child(format!("{} Hz", dr.current_hz)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(palette.fg_subtle)
+                            .child(res_text),
+                    )
+                    .into_any_element(),
+            ),
+            palette,
+        ))
+        .child(segmented_slider(
+            "dg-hz-seg",
+            hz_options,
+            cur_hz_idx,
+            false,
+            palette,
+            move |idx, cx| {
+                if let Some(&hz) = hz_for_cb.get(idx) {
+                    hz_cb(DisplayGpuAction::SetRefreshRate(hz), cx);
+                }
+            },
+        ))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .size(px(34.))
-                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                                .bg(palette.accent_soft)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(IconName::Monitor)
-                                        .size(px(17.))
-                                        .text_color(palette.accent),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.fg)
-                                        .child("屏幕刷新率管理"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.fg_muted)
-                                        .child("即切即生效，离电 60 Hz 可显著提升续航"),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_size(px(24.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(palette.fg)
-                                .child(format!("{}", dr.current_hz)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(palette.fg_subtle)
-                                .child(format!("Hz · {res_text}")),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .p(px(14.))
-                .rounded(px((palette.card_radius - 2.0).max(4.0)))
-                .bg(palette.surface_elevated)
-                .child(hz_slider),
-        )
-        .child(
-            div()
-                .pt(px(4.))
                 .flex()
                 .items_center()
                 .gap(px(24.))
                 .flex_wrap()
+                .pt(px(2.))
                 .child(
                     Switch::new("dg-auto-hz-power")
                         .checked(store.auto_refresh_on_power)
@@ -178,7 +127,7 @@ where
                 ),
         );
 
-    // 原厂出厂 ICC 校色
+    // 02 / 出厂色彩校色
     let cp = &store.color_profile;
     let oem_found = cp.oem_icc_path.is_some();
     let oem_name = cp
@@ -189,8 +138,12 @@ where
         .current_default
         .clone()
         .unwrap_or_else(|| "Windows 默认色彩空间".to_string());
-    let apply_icc_cb = on_action.clone();
-    let restore_icc_cb = on_action.clone();
+    let icc_cb = on_action.clone();
+    let oem_label = if oem_found {
+        "原厂校色 (BOE0C8E)"
+    } else {
+        "未探测到原厂 ICC"
+    };
 
     let color_card = div()
         .flex_1()
@@ -203,73 +156,45 @@ where
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Palette)
-                                .size(px(18.))
-                                .text_color(palette.violet),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("原厂色彩校色 (ICC)"),
-                        ),
-                )
-                .child(if cp.oem_active {
-                    protocol_badge("原厂已启用", BadgeTone::Success, palette)
-                } else if oem_found {
-                    protocol_badge("可一键应用", BadgeTone::Accent, palette)
+        .child(section_header(
+            "02",
+            "出厂色彩校色",
+            Some(if cp.oem_active {
+                protocol_badge("原厂已启用", BadgeTone::Success, palette)
+            } else if oem_found {
+                protocol_badge("可一键切换", BadgeTone::Accent, palette)
+            } else {
+                protocol_badge("未找到文件", BadgeTone::Neutral, palette)
+            }),
+            palette,
+        ))
+        .child(segmented_slider(
+            "dg-icc-seg",
+            vec![
+                SegmentOption::new("Windows 标准"),
+                SegmentOption::new(oem_label),
+            ],
+            usize::from(cp.oem_active),
+            !oem_found,
+            palette,
+            move |idx, cx| {
+                if idx == 0 {
+                    icc_cb(DisplayGpuAction::RestoreStandardColorProfile, cx);
                 } else {
-                    protocol_badge("未找到文件", BadgeTone::Neutral, palette)
-                }),
-        )
+                    icc_cb(DisplayGpuAction::ApplyOemColorProfile, cx);
+                }
+            },
+        ))
         .child(kv_row("原厂校色文件", oem_name, palette))
         .child(kv_row("当前默认配置", cur_icc, palette))
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(palette.fg_subtle)
-                .child("直接读取并切换原厂屏幕出厂校色文件，仅修改当前用户色彩配置，随时可恢复标准 sRGB。"),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .pt(px(4.))
-                .child(
-                    Button::new("icc-apply-oem")
-                        .primary()
-                        .small()
-                        .label("应用原厂校色")
-                        .disabled(!oem_found || cp.oem_active)
-                        .on_click(move |_, _, cx| {
-                            apply_icc_cb(DisplayGpuAction::ApplyOemColorProfile, cx)
-                        }),
-                )
-                .child(
-                    Button::new("icc-restore")
-                        .secondary()
-                        .small()
-                        .label("恢复 Windows 标准")
-                        .on_click(move |_, _, cx| {
-                            restore_icc_cb(DisplayGpuAction::RestoreStandardColorProfile, cx)
-                        }),
-                ),
+                .child("仅修改当前用户色彩配置，随时可一键切回 Windows 标准 sRGB。"),
         );
 
-    // 独显状态与 dGPU 周期
+    // 03 / 独立显卡控制
     let tel = store.telemetry.as_ref();
     let gpu_online = tel.is_some_and(|t| t.nvml.available);
     let gpu_state_text = if gpu_online {
@@ -300,49 +225,30 @@ where
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::Layers)
-                                .size(px(18.))
-                                .text_color(palette.warning),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(palette.fg)
-                                .child("独立显卡控制 (RTX 4060)"),
-                        ),
-                )
-                .child(protocol_badge(
-                    if gpu_online { "活跃" } else { "休眠" },
-                    if gpu_online {
-                        BadgeTone::Success
-                    } else {
-                        BadgeTone::Neutral
-                    },
-                    palette,
-                )),
-        )
+        .child(section_header(
+            "03",
+            "独立显卡控制 (RTX 4060)",
+            Some(protocol_badge(
+                if gpu_online { "活跃" } else { "休眠" },
+                if gpu_online {
+                    BadgeTone::Success
+                } else {
+                    BadgeTone::Neutral
+                },
+                palette,
+            )),
+            palette,
+        ))
         .child(kv_row("当前状态", gpu_state_text.to_string(), palette))
         .child(kv_row("显存 / 功耗", format!("{gpu_mem} · {gpu_power}"), palette))
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(palette.fg_subtle)
-                .child("独显直连 / 混合输出需在 BIOS 切换。若离电时后台进程占用独显导致耗电，可点击下方按钮安全重启独显适配器（将请求管理员授权，耗时约 3 秒）。"),
+                .child("独显直连 / 混合输出需在 BIOS 切换。若离电时后台进程占用独显导致耗电，可安全重启独显适配器（将请求管理员授权，耗时约 3 秒）。"),
         )
         .child(
-            div().pt(px(4.)).child(
+            div().pt(px(2.)).child(
                 Button::new("dgpu-cycle-btn")
                     .secondary()
                     .small()
@@ -375,8 +281,21 @@ fn kv_row(k: &'static str, v: String, palette: &Palette) -> AnyElement {
         .items_center()
         .justify_between()
         .gap(px(12.))
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .bg(palette.surface_elevated)
         .text_size(px(12.5))
-        .child(div().text_color(palette.fg_muted).flex_shrink_0().child(k))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_color(palette.fg_muted)
+                .flex_shrink_0()
+                .child(Icon::new(IconName::Info).size(px(13.)).text_color(palette.fg_subtle))
+                .child(k),
+        )
         .child(
             div()
                 .font_family(MONO_FONT_FAMILY)

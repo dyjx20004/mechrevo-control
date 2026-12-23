@@ -256,13 +256,7 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            apply_to_gpui(
-                prefs.surface_theme,
-                prefs.accent,
-                prefs.radius,
-                prefs.glow,
-                cx,
-            );
+            apply_to_gpui(prefs.skin, prefs.theme, prefs.ambient_glow, cx);
 
             let host = cx.new(|cx| {
                 AppHost::new(

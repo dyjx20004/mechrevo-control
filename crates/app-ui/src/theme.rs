@@ -1,4 +1,7 @@
-//! Obsidian Prism 4 维光学主题引擎：基础表面 × 工业强调色 × 全局圆角 × 环境光浓度。
+//! Obsidian Prism 烟熏黑曜多皮肤主题系统与 UI 偏好持久化。
+//!
+//! 默认旗舰皮肤为 `UiSkin::Obsidian`（黑曜棱镜），保留 `IceBlade`、`CyberGlass`、`MechaHud` 兼容，
+//! 并支持 4 档 `ambient_glow`（`0 / 35 / 70 / 100`，默认 `35`）动态缩放微光浓度。
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,6 +16,22 @@ use crate::state::NavTab;
 pub const UI_FONT_FAMILY: &str = "Microsoft YaHei UI";
 pub const MONO_FONT_FAMILY: &str = "Cascadia Code";
 
+pub const AMBIENT_GLOW_LEVELS: [u8; 4] = [0, 35, 70, 100];
+
+pub const fn default_ambient_glow() -> u8 {
+    35
+}
+
+/// 将任意 `ambient_glow` 百分比归一化到合法档位（0 / 35 / 70 / 100）。
+pub fn normalize_ambient_glow(raw: u8) -> u8 {
+    match raw {
+        0..=17 => 0,
+        18..=52 => 35,
+        53..=85 => 70,
+        _ => 100,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiThemeMode {
@@ -22,7 +41,6 @@ pub enum UiThemeMode {
 }
 
 impl UiThemeMode {
-    #[allow(dead_code)]
     pub fn toggle(self) -> Self {
         match self {
             Self::Dark => Self::Light,
@@ -35,280 +53,69 @@ impl UiThemeMode {
     }
 }
 
-/// 保留旧版枚举定义以向后兼容 `ui.json` 与既有单测。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UiSkin {
     #[default]
+    Obsidian,
     IceBlade,
     CyberGlass,
     MechaHud,
 }
 
-/// 4 套烟熏光学基础表面。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiSurfaceTheme {
-    #[default]
-    Obsidian,
-    WarmCharcoal,
-    CrystalLight,
-    AlabasterLight,
-}
-
-impl UiSurfaceTheme {
-    pub const ALL: [UiSurfaceTheme; 4] = [
+impl UiSkin {
+    pub const ALL: [UiSkin; 4] = [
         Self::Obsidian,
-        Self::WarmCharcoal,
-        Self::CrystalLight,
-        Self::AlabasterLight,
+        Self::IceBlade,
+        Self::CyberGlass,
+        Self::MechaHud,
     ];
 
     pub const fn index(self) -> usize {
         match self {
             Self::Obsidian => 0,
-            Self::WarmCharcoal => 1,
-            Self::CrystalLight => 2,
-            Self::AlabasterLight => 3,
+            Self::IceBlade => 1,
+            Self::CyberGlass => 2,
+            Self::MechaHud => 3,
         }
     }
 
     pub const fn from_index(idx: usize) -> Self {
         match idx {
             0 => Self::Obsidian,
-            1 => Self::WarmCharcoal,
-            2 => Self::CrystalLight,
-            _ => Self::AlabasterLight,
+            1 => Self::IceBlade,
+            2 => Self::CyberGlass,
+            _ => Self::MechaHud,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Obsidian => "深空黑曜",
-            Self::WarmCharcoal => "暖炭玄岩",
-            Self::CrystalLight => "白昼冷晶",
-            Self::AlabasterLight => "暖白画册",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Obsidian => "黑曜",
-            Self::WarmCharcoal => "暖炭",
-            Self::CrystalLight => "冷晶",
-            Self::AlabasterLight => "暖白",
-        }
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Obsidian => "深邃中性烟熏黑 · 专注低眩光控制",
-            Self::WarmCharcoal => "微暖玄武岩灰 · 柔化夜间视觉疲劳",
-            Self::CrystalLight => "清澈冷调白昼 · 高对比通透玻璃感",
-            Self::AlabasterLight => "温和纸感暖白 · 柔和舒适日间读数",
-        }
-    }
-
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Obsidian | Self::WarmCharcoal)
-    }
-
-    pub const fn theme_mode(self) -> UiThemeMode {
-        if self.is_dark() {
-            UiThemeMode::Dark
-        } else {
-            UiThemeMode::Light
-        }
-    }
-
-    pub const fn toggle_polarity(self) -> Self {
-        if self.is_dark() {
-            Self::CrystalLight
-        } else {
-            Self::Obsidian
+            Self::Obsidian => "黑曜棱镜",
+            Self::IceBlade => "冰刃仪表",
+            Self::CyberGlass => "赛博玻璃",
+            Self::MechaHud => "机甲 HUD",
         }
     }
 }
 
-/// 5 档工业强调色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiAccent {
-    #[default]
-    Cobalt,
-    Iris,
-    Amber,
-    Emerald,
-    Titanium,
-}
-
-impl UiAccent {
-    pub const ALL: [UiAccent; 5] = [
-        Self::Cobalt,
-        Self::Iris,
-        Self::Amber,
-        Self::Emerald,
-        Self::Titanium,
-    ];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Cobalt => 0,
-            Self::Iris => 1,
-            Self::Amber => 2,
-            Self::Emerald => 3,
-            Self::Titanium => 4,
-        }
-    }
-
-    pub const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Cobalt,
-            1 => Self::Iris,
-            2 => Self::Amber,
-            3 => Self::Emerald,
-            _ => Self::Titanium,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Cobalt => "钴蓝",
-            Self::Iris => "鸢尾紫",
-            Self::Amber => "琥珀金",
-            Self::Emerald => "翡翠青",
-            Self::Titanium => "纯银钛",
-        }
-    }
-
-    pub fn color(self, is_dark: bool) -> Hsla {
-        match (self, is_dark) {
-            (Self::Cobalt, true) => rgb(0x38BDF8).into(),
-            (Self::Cobalt, false) => rgb(0x0284C7).into(),
-            (Self::Iris, true) => rgb(0xA78BFA).into(),
-            (Self::Iris, false) => rgb(0x7C3AED).into(),
-            (Self::Amber, true) => rgb(0xF59E0B).into(),
-            (Self::Amber, false) => rgb(0xD97706).into(),
-            (Self::Emerald, true) => rgb(0x10B981).into(),
-            (Self::Emerald, false) => rgb(0x059669).into(),
-            (Self::Titanium, true) => rgb(0xD4D4D8).into(),
-            (Self::Titanium, false) => rgb(0x3F3F46).into(),
-        }
-    }
-}
-
-/// 3 档全局圆角。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiRadius {
-    Sharp,
-    #[default]
-    Standard,
-    Soft,
-}
-
-impl UiRadius {
-    pub const ALL: [UiRadius; 3] = [Self::Sharp, Self::Standard, Self::Soft];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Sharp => 0,
-            Self::Standard => 1,
-            Self::Soft => 2,
-        }
-    }
-
-    pub const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Sharp,
-            1 => Self::Standard,
-            _ => Self::Soft,
-        }
-    }
-
-    pub const fn px_value(self) -> f32 {
-        match self {
-            Self::Sharp => 6.0,
-            Self::Standard => 10.0,
-            Self::Soft => 14.0,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Sharp => "锐利 6px",
-            Self::Standard => "标准 10px",
-            Self::Soft => "柔和 14px",
-        }
-    }
-}
-
-/// 3 档环境光浓度。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiGlowLevel {
-    Silent,
-    #[default]
-    Subtle,
-    Vivid,
-}
-
-impl UiGlowLevel {
-    pub const ALL: [UiGlowLevel; 3] = [Self::Silent, Self::Subtle, Self::Vivid];
-
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Silent => 0,
-            Self::Subtle => 1,
-            Self::Vivid => 2,
-        }
-    }
-
-    pub const fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Silent,
-            1 => Self::Subtle,
-            _ => Self::Vivid,
-        }
-    }
-
-    pub const fn factor(self) -> f32 {
-        match self {
-            Self::Silent => 0.0,
-            Self::Subtle => 0.55,
-            Self::Vivid => 1.0,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Silent => "静默",
-            Self::Subtle => "克制",
-            Self::Vivid => "浓郁",
-        }
-    }
-}
-
-/// 4 维光学色板 Token。
+/// 皮肤 × 深浅色 × 背景微光完整色板 Token。
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     #[allow(dead_code)]
-    pub surface_theme: UiSurfaceTheme,
-    #[allow(dead_code)]
-    pub accent_kind: UiAccent,
-    #[allow(dead_code)]
-    pub radius_kind: UiRadius,
-    #[allow(dead_code)]
-    pub glow_level: UiGlowLevel,
-    pub glow_factor: f32,
+    pub skin: UiSkin,
     pub is_dark: bool,
+    #[allow(dead_code)]
+    pub ambient_glow: u8,
+    pub glow_factor: f32,
     pub bg: Hsla,
     pub surface: Hsla,
     pub surface_elevated: Hsla,
     pub card: Hsla,
-    #[allow(dead_code)]
-    pub card_bottom: Hsla,
     pub card_hover: Hsla,
+    pub track_bg: Hsla,
+    pub pill_active_bg: Hsla,
+    pub pill_active_border: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub fg: Hsla,
@@ -317,6 +124,7 @@ pub struct Palette {
     pub accent: Hsla,
     pub accent_secondary: Hsla,
     pub accent_soft: Hsla,
+    #[allow(dead_code)]
     pub accent_border: Hsla,
     pub success: Hsla,
     pub success_soft: Hsla,
@@ -334,157 +142,302 @@ pub struct Palette {
 impl Palette {
     #[allow(dead_code)]
     pub fn for_mode(mode: UiThemeMode) -> Self {
-        let surface = if mode.is_dark() {
-            UiSurfaceTheme::Obsidian
-        } else {
-            UiSurfaceTheme::CrystalLight
-        };
-        Self::build(surface, UiAccent::Cobalt, UiRadius::Standard, UiGlowLevel::Subtle)
+        Self::for_skin_glow(UiSkin::Obsidian, mode, default_ambient_glow())
     }
 
     #[allow(dead_code)]
-    pub fn for_skin(_skin: UiSkin, mode: UiThemeMode) -> Self {
-        Self::for_mode(mode)
+    pub fn for_skin(skin: UiSkin, mode: UiThemeMode) -> Self {
+        Self::for_skin_glow(skin, mode, default_ambient_glow())
     }
 
-    pub fn build(
-        surface_theme: UiSurfaceTheme,
-        accent_kind: UiAccent,
-        radius_kind: UiRadius,
-        glow_level: UiGlowLevel,
-    ) -> Self {
-        let is_dark = surface_theme.is_dark();
-        let accent = accent_kind.color(is_dark);
-        let accent_secondary = if accent_kind == UiAccent::Titanium {
-            if is_dark {
-                rgb(0xA1A1AA).into()
-            } else {
-                rgb(0x71717A).into()
-            }
-        } else if accent_kind == UiAccent::Iris {
-            if is_dark {
-                rgb(0x60A5FA).into()
-            } else {
-                rgb(0x2563EB).into()
-            }
-        } else if is_dark {
-            rgb(0xA78BFA).into()
-        } else {
-            rgb(0x6366F1).into()
+    pub fn for_skin_glow(skin: UiSkin, mode: UiThemeMode, ambient_glow: u8) -> Self {
+        let is_dark = mode.is_dark();
+        let norm_glow = normalize_ambient_glow(ambient_glow);
+        let glow_factor = f32::from(norm_glow) / 100.0;
+
+        let base = match (skin, is_dark) {
+            // 旗舰默认：Obsidian 黑曜棱镜（Dark）
+            (UiSkin::Obsidian, true) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0x0E0E11).into(),
+                surface: rgb(0x09090B).into(),
+                surface_elevated: rgb(0x18181D).into(),
+                card: rgb(0x131316).into(),
+                card_hover: rgb(0x1F1F24).into(),
+                track_bg: rgb(0x0B0B0E).into(),
+                pill_active_bg: rgb(0x2C2C32).into(),
+                pill_active_border: rgb(0x52525B).into(),
+                border: rgb(0x242429).into(),
+                border_strong: rgb(0x3F3F46).into(),
+                fg: rgb(0xFAFAFA).into(),
+                fg_muted: rgb(0x8E8E98).into(),
+                fg_subtle: rgb(0x666670).into(),
+                accent: rgb(0x38BDF8).into(),
+                accent_secondary: rgb(0x818CF8).into(),
+                accent_soft: rgba(0x38BDF81C).into(),
+                accent_border: rgba(0x38BDF855).into(),
+                success: rgb(0x10B981).into(),
+                success_soft: rgba(0x10B9811F).into(),
+                warning: rgb(0xF59E0B).into(),
+                warning_soft: rgba(0xF59E0B1F).into(),
+                danger: rgb(0xEF4444).into(),
+                danger_soft: rgba(0xEF44441F).into(),
+                turbo: rgb(0xF97316).into(),
+                violet: rgb(0xA78BFA).into(),
+                danger_zone_fill: rgba(0xEF444424).into(),
+                backdrop: rgba(0x050507C2).into(),
+                card_radius: 12.0,
+            },
+            // 旗舰默认：Obsidian 白昼冷晶（Light）
+            (UiSkin::Obsidian, false) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0xF4F7FB).into(),
+                surface: rgb(0xE8EEF6).into(),
+                surface_elevated: rgb(0xEEF3F9).into(),
+                card: rgb(0xFFFFFF).into(),
+                card_hover: rgb(0xE2E8F0).into(),
+                track_bg: rgb(0xE6EAF0).into(),
+                pill_active_bg: rgb(0xFFFFFF).into(),
+                pill_active_border: rgb(0xCBD5E1).into(),
+                border: rgb(0xD8DEE8).into(),
+                border_strong: rgb(0x94A3B8).into(),
+                fg: rgb(0x0F172A).into(),
+                fg_muted: rgb(0x475569).into(),
+                fg_subtle: rgb(0x64748B).into(),
+                accent: rgb(0x0284C7).into(),
+                accent_secondary: rgb(0x6366F1).into(),
+                accent_soft: rgba(0x0284C718).into(),
+                accent_border: rgba(0x0284C755).into(),
+                success: rgb(0x059669).into(),
+                success_soft: rgba(0x0596691A).into(),
+                warning: rgb(0xD97706).into(),
+                warning_soft: rgba(0xD977061A).into(),
+                danger: rgb(0xDC2626).into(),
+                danger_soft: rgba(0xDC26261A).into(),
+                turbo: rgb(0xEA580C).into(),
+                violet: rgb(0x7C3AED).into(),
+                danger_zone_fill: rgba(0xEF444422).into(),
+                backdrop: rgba(0x0F172A6E).into(),
+                card_radius: 12.0,
+            },
+
+            // 冰刃仪表
+            (UiSkin::IceBlade, true) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0x070A0F).into(),
+                surface: rgb(0x0A0F17).into(),
+                surface_elevated: rgb(0x131B26).into(),
+                card: rgb(0x0E141D).into(),
+                card_hover: rgb(0x16202F).into(),
+                track_bg: rgb(0x080C12).into(),
+                pill_active_bg: rgb(0x1C2838).into(),
+                pill_active_border: rgb(0x38BDF8).into(),
+                border: rgb(0x1E293B).into(),
+                border_strong: rgb(0x334155).into(),
+                fg: rgb(0xF8FAFC).into(),
+                fg_muted: rgb(0x94A3B8).into(),
+                fg_subtle: rgb(0x64748B).into(),
+                accent: rgb(0x38BDF8).into(),
+                accent_secondary: rgb(0x60A5FA).into(),
+                accent_soft: rgba(0x38BDF81C).into(),
+                accent_border: rgba(0x38BDF866).into(),
+                success: rgb(0x10B981).into(),
+                success_soft: rgba(0x10B9811F).into(),
+                warning: rgb(0xF59E0B).into(),
+                warning_soft: rgba(0xF59E0B1F).into(),
+                danger: rgb(0xEF4444).into(),
+                danger_soft: rgba(0xEF44441F).into(),
+                turbo: rgb(0xFF6B2B).into(),
+                violet: rgb(0x818CF8).into(),
+                danger_zone_fill: rgba(0xEF444424).into(),
+                backdrop: rgba(0x020617B8).into(),
+                card_radius: 12.0,
+            },
+            (UiSkin::IceBlade, false) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0xF1F5F9).into(),
+                surface: rgb(0xE2EAF2).into(),
+                surface_elevated: rgb(0xEDF2F7).into(),
+                card: rgb(0xFFFFFF).into(),
+                card_hover: rgb(0xE2E8F0).into(),
+                track_bg: rgb(0xE5ECF4).into(),
+                pill_active_bg: rgb(0xFFFFFF).into(),
+                pill_active_border: rgb(0x0284C7).into(),
+                border: rgb(0xCBD5E1).into(),
+                border_strong: rgb(0x94A3B8).into(),
+                fg: rgb(0x0F172A).into(),
+                fg_muted: rgb(0x475569).into(),
+                fg_subtle: rgb(0x64748B).into(),
+                accent: rgb(0x0284C7).into(),
+                accent_secondary: rgb(0x2563EB).into(),
+                accent_soft: rgba(0x0284C718).into(),
+                accent_border: rgba(0x0284C766).into(),
+                success: rgb(0x059669).into(),
+                success_soft: rgba(0x0596691A).into(),
+                warning: rgb(0xD97706).into(),
+                warning_soft: rgba(0xD977061A).into(),
+                danger: rgb(0xDC2626).into(),
+                danger_soft: rgba(0xDC26261A).into(),
+                turbo: rgb(0xEA580C).into(),
+                violet: rgb(0x6366F1).into(),
+                danger_zone_fill: rgba(0xEF444422).into(),
+                backdrop: rgba(0x0F172A75).into(),
+                card_radius: 12.0,
+            },
+
+            // 赛博玻璃
+            (UiSkin::CyberGlass, true) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0x070712).into(),
+                surface: rgb(0x0B0B1A).into(),
+                surface_elevated: rgb(0x161730).into(),
+                card: rgb(0x111226).into(),
+                card_hover: rgb(0x1D1E3E).into(),
+                track_bg: rgb(0x0A0A16).into(),
+                pill_active_bg: rgb(0x25264A).into(),
+                pill_active_border: rgb(0x8B5CF6).into(),
+                border: rgb(0x2A2B4F).into(),
+                border_strong: rgb(0x4C3D85).into(),
+                fg: rgb(0xF5F3FF).into(),
+                fg_muted: rgb(0xA5A6C9).into(),
+                fg_subtle: rgb(0x70729B).into(),
+                accent: rgb(0x22D3EE).into(),
+                accent_secondary: rgb(0xA855F7).into(),
+                accent_soft: rgba(0x22D3EE1E).into(),
+                accent_border: rgba(0xA855F770).into(),
+                success: rgb(0x34D399).into(),
+                success_soft: rgba(0x34D3991F).into(),
+                warning: rgb(0xFBBF24).into(),
+                warning_soft: rgba(0xFBBF241F).into(),
+                danger: rgb(0xFB7185).into(),
+                danger_soft: rgba(0xFB71851F).into(),
+                turbo: rgb(0xEC4899).into(),
+                violet: rgb(0xC084FC).into(),
+                danger_zone_fill: rgba(0xFB718526).into(),
+                backdrop: rgba(0x05040FC2).into(),
+                card_radius: 14.0,
+            },
+            (UiSkin::CyberGlass, false) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0xF3F2FA).into(),
+                surface: rgb(0xE9E6F5).into(),
+                surface_elevated: rgb(0xF0EEFC).into(),
+                card: rgb(0xFFFFFF).into(),
+                card_hover: rgb(0xECE8FD).into(),
+                track_bg: rgb(0xE6E2F5).into(),
+                pill_active_bg: rgb(0xFFFFFF).into(),
+                pill_active_border: rgb(0x9333EA).into(),
+                border: rgb(0xDDD6FE).into(),
+                border_strong: rgb(0xA78BFA).into(),
+                fg: rgb(0x1E1B4B).into(),
+                fg_muted: rgb(0x5B5780).into(),
+                fg_subtle: rgb(0x7B779E).into(),
+                accent: rgb(0x0891B2).into(),
+                accent_secondary: rgb(0x9333EA).into(),
+                accent_soft: rgba(0x9333EA14).into(),
+                accent_border: rgba(0x9333EA55).into(),
+                success: rgb(0x059669).into(),
+                success_soft: rgba(0x0596691A).into(),
+                warning: rgb(0xD97706).into(),
+                warning_soft: rgba(0xD977061A).into(),
+                danger: rgb(0xE11D48).into(),
+                danger_soft: rgba(0xE11D481A).into(),
+                turbo: rgb(0xDB2777).into(),
+                violet: rgb(0x9333EA).into(),
+                danger_zone_fill: rgba(0xE11D4822).into(),
+                backdrop: rgba(0x1E1B4B6E).into(),
+                card_radius: 14.0,
+            },
+
+            // 机甲 HUD
+            (UiSkin::MechaHud, true) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0x06090B).into(),
+                surface: rgb(0x080D10).into(),
+                surface_elevated: rgb(0x111A20).into(),
+                card: rgb(0x0C1216).into(),
+                card_hover: rgb(0x142026).into(),
+                track_bg: rgb(0x070B0E).into(),
+                pill_active_bg: rgb(0x182A33).into(),
+                pill_active_border: rgb(0x00E5FF).into(),
+                border: rgb(0x1E333B).into(),
+                border_strong: rgb(0x00E5FF).into(),
+                fg: rgb(0xE6F7FA).into(),
+                fg_muted: rgb(0x7DA3AD).into(),
+                fg_subtle: rgb(0x4E737D).into(),
+                accent: rgb(0x00E5FF).into(),
+                accent_secondary: rgb(0xFFB020).into(),
+                accent_soft: rgba(0x00E5FF1A).into(),
+                accent_border: rgba(0x00E5FF6E).into(),
+                success: rgb(0x00E676).into(),
+                success_soft: rgba(0x00E6761F).into(),
+                warning: rgb(0xFFB020).into(),
+                warning_soft: rgba(0xFFB02022).into(),
+                danger: rgb(0xFF3B30).into(),
+                danger_soft: rgba(0xFF3B3022).into(),
+                turbo: rgb(0xFF5722).into(),
+                violet: rgb(0x00B8D4).into(),
+                danger_zone_fill: rgba(0xFF3B3028).into(),
+                backdrop: rgba(0x020405C2).into(),
+                card_radius: 6.0,
+            },
+            (UiSkin::MechaHud, false) => Self {
+                skin,
+                is_dark,
+                ambient_glow: norm_glow,
+                glow_factor,
+                bg: rgb(0xEEF3F5).into(),
+                surface: rgb(0xE2EAED).into(),
+                surface_elevated: rgb(0xEAF0F2).into(),
+                card: rgb(0xFFFFFF).into(),
+                card_hover: rgb(0xDCE6EA).into(),
+                track_bg: rgb(0xDFE8EC).into(),
+                pill_active_bg: rgb(0xFFFFFF).into(),
+                pill_active_border: rgb(0x008FA3).into(),
+                border: rgb(0xBFD0D6).into(),
+                border_strong: rgb(0x0891B2).into(),
+                fg: rgb(0x0B1E24).into(),
+                fg_muted: rgb(0x46636B).into(),
+                fg_subtle: rgb(0x6C8890).into(),
+                accent: rgb(0x008FA3).into(),
+                accent_secondary: rgb(0xD97706).into(),
+                accent_soft: rgba(0x008FA316).into(),
+                accent_border: rgba(0x008FA360).into(),
+                success: rgb(0x059669).into(),
+                success_soft: rgba(0x0596691A).into(),
+                warning: rgb(0xD97706).into(),
+                warning_soft: rgba(0xD977061C).into(),
+                danger: rgb(0xDC2626).into(),
+                danger_soft: rgba(0xDC26261C).into(),
+                turbo: rgb(0xEA580C).into(),
+                violet: rgb(0x0284C7).into(),
+                danger_zone_fill: rgba(0xDC262622).into(),
+                backdrop: rgba(0x0B1E2470).into(),
+                card_radius: 6.0,
+            },
         };
-
-        let (surface, bg, card, surface_elevated, card_hover, fg, fg_muted, fg_subtle, border, border_strong, backdrop) =
-            match surface_theme {
-                UiSurfaceTheme::Obsidian => (
-                    rgb(0x09090B).into(),
-                    rgb(0x0E0E11).into(),
-                    rgb(0x131317).into(),
-                    rgb(0x18181D).into(),
-                    rgb(0x1F1F26).into(),
-                    rgb(0xF4F4F5).into(),
-                    rgb(0xA1A1AA).into(),
-                    rgb(0x686870).into(),
-                    rgba(0xFFFFFF12).into(),
-                    rgba(0xFFFFFF24).into(),
-                    rgba(0x050507C2).into(),
-                ),
-                UiSurfaceTheme::WarmCharcoal => (
-                    rgb(0x10100F).into(),
-                    rgb(0x141413).into(),
-                    rgb(0x1A1A18).into(),
-                    rgb(0x21211E).into(),
-                    rgb(0x292925).into(),
-                    rgb(0xF5F5F0).into(),
-                    rgb(0xA8A69E).into(),
-                    rgb(0x706E67).into(),
-                    rgba(0xFFFDF512).into(),
-                    rgba(0xFFFDF524).into(),
-                    rgba(0x090908C2).into(),
-                ),
-                UiSurfaceTheme::CrystalLight => (
-                    rgb(0xE8EEF6).into(),
-                    rgb(0xF4F7FB).into(),
-                    rgb(0xFFFFFF).into(),
-                    rgb(0xEEF3F9).into(),
-                    rgb(0xE2E9F2).into(),
-                    rgb(0x0F172A).into(),
-                    rgb(0x475569).into(),
-                    rgb(0x64748B).into(),
-                    rgba(0x0F172A14).into(),
-                    rgba(0x0F172A29).into(),
-                    rgba(0x0F172A6E).into(),
-                ),
-                UiSurfaceTheme::AlabasterLight => (
-                    rgb(0xEBE6DC).into(),
-                    rgb(0xF6F4EE).into(),
-                    rgb(0xFCFBF7).into(),
-                    rgb(0xF1EDE4).into(),
-                    rgb(0xE6E0D5).into(),
-                    rgb(0x1C1917).into(),
-                    rgb(0x57534E).into(),
-                    rgb(0x78716C).into(),
-                    rgba(0x1C191714).into(),
-                    rgba(0x1C191729).into(),
-                    rgba(0x1C19176E).into(),
-                ),
-            };
-
-        let (success, warning, danger, turbo, violet) = if is_dark {
-            (
-                rgb(0x10B981).into(),
-                rgb(0xF59E0B).into(),
-                rgb(0xEF4444).into(),
-                rgb(0xF97316).into(),
-                rgb(0xA78BFA).into(),
-            )
-        } else {
-            (
-                rgb(0x059669).into(),
-                rgb(0xD97706).into(),
-                rgb(0xDC2626).into(),
-                rgb(0xEA580C).into(),
-                rgb(0x7C3AED).into(),
-            )
-        };
-
-        Self {
-            surface_theme,
-            accent_kind,
-            radius_kind,
-            glow_level,
-            glow_factor: glow_level.factor(),
-            is_dark,
-            bg,
-            surface,
-            surface_elevated,
-            card,
-            card_bottom: card,
-            card_hover,
-            border,
-            border_strong,
-            fg,
-            fg_muted,
-            fg_subtle,
-            accent,
-            accent_secondary,
-            accent_soft: accent.opacity(if is_dark { 0.12 } else { 0.10 }),
-            accent_border: accent.opacity(if is_dark { 0.42 } else { 0.36 }),
-            success,
-            success_soft: success.opacity(if is_dark { 0.14 } else { 0.11 }),
-            warning,
-            warning_soft: warning.opacity(if is_dark { 0.14 } else { 0.11 }),
-            danger,
-            danger_soft: danger.opacity(if is_dark { 0.14 } else { 0.11 }),
-            turbo,
-            violet,
-            danger_zone_fill: rgba(0xEF444424).into(),
-            backdrop,
-            card_radius: radius_kind.px_value(),
-        }
-    }
-
-    pub fn card_gradient(&self) -> gpui::Background {
-        self.card.into()
+        base
     }
 
     pub fn glow_shadow(&self, color: Hsla, blur: f32) -> BoxShadow {
@@ -492,7 +445,7 @@ impl Palette {
         BoxShadow {
             color: color.opacity(color.a * f),
             offset: point(px(0.), px(0.)),
-            blur_radius: px(blur * (0.4 + 0.6 * f)),
+            blur_radius: px(blur * (0.35 + 0.65 * f)),
             spread_radius: px(0.),
             inset: false,
         }
@@ -517,26 +470,14 @@ pub fn mode_atmosphere_color(
     }
 }
 
-/// 将 4 维光学主题与字体同步至 `gpui-component` 全局主题。
-pub fn apply_to_gpui(
-    surface: UiSurfaceTheme,
-    accent: UiAccent,
-    radius: UiRadius,
-    glow: UiGlowLevel,
-    cx: &mut App,
-) {
-    let target = if surface.is_dark() {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
+/// 将选定皮肤、明暗模式、微光浓度与字体同步至 `gpui-component` 全局主题。
+pub fn apply_to_gpui(skin: UiSkin, mode: UiThemeMode, ambient_glow: u8, cx: &mut App) {
+    let target = match mode {
+        UiThemeMode::Dark => ThemeMode::Dark,
+        UiThemeMode::Light => ThemeMode::Light,
     };
     Theme::change(target, None, cx);
-    let p = Palette::build(surface, accent, radius, glow);
-    let primary_fg = if surface.is_dark() {
-        rgb(0x09090B).into()
-    } else {
-        rgb(0xFFFFFF).into()
-    };
+    let p = Palette::for_skin_glow(skin, mode, ambient_glow);
     Theme::update(cx, |theme| {
         theme.font_family = UI_FONT_FAMILY.into();
         theme.mono_font_family = MONO_FONT_FAMILY.into();
@@ -548,9 +489,14 @@ pub fn apply_to_gpui(
         theme.colors.muted_foreground = p.fg_muted;
         theme.colors.popover = p.card;
         theme.colors.popover_foreground = p.fg;
+        // 主按钮避免刺眼大白块，统一使用烟熏强调或沉稳亮边风格
         theme.colors.primary = p.accent;
-        theme.colors.primary_foreground = primary_fg;
-        theme.colors.secondary = p.surface_elevated;
+        theme.colors.primary_foreground = if mode.is_dark() {
+            rgb(0x09090B).into()
+        } else {
+            rgb(0xFFFFFF).into()
+        };
+        theme.colors.secondary = p.pill_active_bg;
         theme.colors.secondary_foreground = p.fg;
         theme.colors.accent = p.card_hover;
         theme.colors.accent_foreground = p.fg;
@@ -569,13 +515,11 @@ pub fn apply_to_gpui(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
-    pub surface_theme: UiSurfaceTheme,
-    pub accent: UiAccent,
-    pub radius: UiRadius,
-    pub glow: UiGlowLevel,
-    // 兼容旧版 ui.json 字段
     pub skin: UiSkin,
     pub theme: UiThemeMode,
+    #[serde(default = "default_ambient_glow")]
+    #[allow(dead_code)]
+    pub ambient_glow: u8,
     pub minimize_to_tray: bool,
     pub last_tab: NavTab,
     pub auto_refresh_on_power: bool,
@@ -590,12 +534,9 @@ pub struct UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
-            surface_theme: UiSurfaceTheme::Obsidian,
-            accent: UiAccent::Cobalt,
-            radius: UiRadius::Standard,
-            glow: UiGlowLevel::Subtle,
-            skin: UiSkin::IceBlade,
+            skin: UiSkin::Obsidian,
             theme: UiThemeMode::Dark,
+            ambient_glow: default_ambient_glow(),
             minimize_to_tray: true,
             last_tab: NavTab::Overview,
             auto_refresh_on_power: false,
@@ -625,10 +566,7 @@ impl UiPrefs {
             return Self::default();
         };
         let mut prefs: Self = serde_json::from_str(&content).unwrap_or_default();
-        // 旧版 ui.json 仅保存了 theme:"light"，未显式含 surface_theme 时自动映射至冷晶浅色。
-        if !content.contains("\"surface_theme\"") && !prefs.theme.is_dark() {
-            prefs.surface_theme = UiSurfaceTheme::CrystalLight;
-        }
+        prefs.ambient_glow = normalize_ambient_glow(prefs.ambient_glow);
         prefs
     }
 
@@ -653,10 +591,8 @@ mod tests {
     fn ui_prefs_deserializes_legacy_json_with_defaults() {
         let legacy = r#"{"theme":"light","minimize_to_tray":false,"last_tab":"fan_curve"}"#;
         let prefs: UiPrefs = serde_json::from_str(legacy).unwrap();
-        assert_eq!(prefs.surface_theme, UiSurfaceTheme::Obsidian);
-        assert_eq!(prefs.accent, UiAccent::Cobalt);
-        assert_eq!(prefs.radius, UiRadius::Standard);
-        assert_eq!(prefs.glow, UiGlowLevel::Subtle);
+        assert_eq!(prefs.skin, UiSkin::Obsidian);
+        assert_eq!(prefs.ambient_glow, 35);
         assert_eq!(prefs.theme, UiThemeMode::Light);
         assert!(!prefs.minimize_to_tray);
         assert_eq!(prefs.last_tab, NavTab::Performance);
@@ -670,34 +606,28 @@ mod tests {
     }
 
     #[test]
-    fn optical_theme_enums_round_trip_and_build_palettes() {
-        let prefs = UiPrefs {
-            surface_theme: UiSurfaceTheme::AlabasterLight,
-            accent: UiAccent::Amber,
-            radius: UiRadius::Soft,
-            glow: UiGlowLevel::Vivid,
-            ..UiPrefs::default()
-        };
-        let json = serde_json::to_string(&prefs).unwrap();
-        let parsed: UiPrefs = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.surface_theme, UiSurfaceTheme::AlabasterLight);
-        assert_eq!(parsed.accent, UiAccent::Amber);
-        assert_eq!(parsed.radius, UiRadius::Soft);
-        assert_eq!(parsed.glow, UiGlowLevel::Vivid);
+    fn obsidian_default_and_ambient_glow_normalization() {
+        assert_eq!(UiSkin::default(), UiSkin::Obsidian);
+        assert_eq!(default_ambient_glow(), 35);
+        assert_eq!(normalize_ambient_glow(0), 0);
+        assert_eq!(normalize_ambient_glow(12), 0);
+        assert_eq!(normalize_ambient_glow(35), 35);
+        assert_eq!(normalize_ambient_glow(50), 35);
+        assert_eq!(normalize_ambient_glow(70), 70);
+        assert_eq!(normalize_ambient_glow(90), 100);
+        assert_eq!(normalize_ambient_glow(255), 100);
 
-        for surface in UiSurfaceTheme::ALL {
-            assert_eq!(UiSurfaceTheme::from_index(surface.index()), surface);
-            for accent in UiAccent::ALL {
-                assert_eq!(UiAccent::from_index(accent.index()), accent);
-                for radius in UiRadius::ALL {
-                    assert_eq!(UiRadius::from_index(radius.index()), radius);
-                    for glow in UiGlowLevel::ALL {
-                        assert_eq!(UiGlowLevel::from_index(glow.index()), glow);
-                        let p = Palette::build(surface, accent, radius, glow);
-                        assert_eq!(p.is_dark, surface.is_dark());
-                        assert!((p.card_radius - radius.px_value()).abs() < f32::EPSILON);
-                        assert!((p.glow_factor - glow.factor()).abs() < f32::EPSILON);
-                    }
+        for skin in UiSkin::ALL {
+            assert_eq!(UiSkin::from_index(skin.index()), skin);
+            let json = serde_json::to_string(&skin).unwrap();
+            let parsed: UiSkin = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, skin);
+            for mode in [UiThemeMode::Dark, UiThemeMode::Light] {
+                for glow in AMBIENT_GLOW_LEVELS {
+                    let p = Palette::for_skin_glow(skin, mode, glow);
+                    assert_eq!(p.ambient_glow, glow);
+                    assert_eq!(p.is_dark, mode.is_dark());
+                    assert!((p.glow_factor - (glow as f32 / 100.0)).abs() < f32::EPSILON);
                 }
             }
         }
