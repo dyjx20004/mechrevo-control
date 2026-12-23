@@ -1,12 +1,12 @@
-//! 键盘与热键视图：分项解锁 `0x078C` 背光开关与 0–4 档亮度，保持 RGB 只读拦截 + WMI 热键与 OSD 开关。
+//! 键盘与热键视图：5 档分段刻度亮度滑块 + 背光开关 + RGB 只读拦截说明 + WMI 热键与 OSD 开关。
 
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
-use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_component::{Disableable as _, Icon};
 use gpui_kit_assets::IconName;
 use hw_core::HotkeyStatus;
 
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, format_hotkey_event};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -24,10 +24,15 @@ where
     let geek = store.geek_mode;
     let can_write = store.can_write();
     let busy = store.is_busy("keyboard_basic");
-    let ctrl_enabled = can_write && !busy;
+    let ctrl_enabled = can_write && !busy && st.is_some();
 
     let cur_enabled = st.is_some_and(|s| s.keyboard.enabled);
     let cur_brightness = st.map(|s| s.keyboard.brightness).unwrap_or(0).min(4);
+    let selected_step = if !cur_enabled {
+        0
+    } else {
+        cur_brightness as usize
+    };
 
     let kb_enabled = st
         .map(|s| if s.keyboard.enabled { "已开启" } else { "已关闭" })
@@ -46,7 +51,7 @@ where
 
     let mut kb_metrics = div()
         .flex()
-        .gap(px(12.))
+        .gap(px(10.))
         .child(metric_tile("背光状态", kb_enabled.to_string(), palette))
         .child(metric_tile("亮度档位", kb_bright, palette))
         .child(metric_tile("单区 RGB 读数（只读）", kb_rgb, palette));
@@ -62,53 +67,49 @@ where
     }
 
     let toggle_cb = on_action.clone();
-    let mut level_buttons = div().flex().items_center().gap(px(8.)).flex_wrap();
-    let levels: [(u8, &'static str); 5] = [
-        (0, "0 (关)"),
-        (1, "1 档"),
-        (2, "2 档"),
-        (3, "3 档"),
-        (4, "4 档"),
-    ];
-    for (lvl, label) in levels {
-        let cb = on_action.clone();
-        let active = if lvl == 0 {
-            !cur_enabled || cur_brightness == 0
-        } else {
-            cur_enabled && cur_brightness == lvl
-        };
-        let target_enabled = lvl != 0;
-        let target_brightness = lvl;
-        level_buttons = level_buttons.child(
-            if active {
-                Button::new(("kb-lvl", lvl as usize)).primary()
-            } else {
-                Button::new(("kb-lvl", lvl as usize)).secondary()
-            }
-            .small()
-            .label(label)
-            .disabled(!ctrl_enabled || st.is_none())
-            .on_click(move |_, _, cx| {
-                cb(
-                    KeyboardQuickAction::SetKeyboardBasic {
-                        enabled: target_enabled,
-                        brightness: target_brightness,
-                    },
-                    cx,
-                );
-            }),
-        );
-    }
+    let level_cb = on_action.clone();
+    let badge_text = if !cur_enabled {
+        "已关闭".to_string()
+    } else {
+        format!("{cur_brightness} / 4 档")
+    };
+    let brightness_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "kb-lvl-slider",
+            title: Some("亮度档位（0–4 档）"),
+            badge_text: Some(badge_text),
+            options: vec![
+                StepOption::simple("关闭").with_sublabel("0x078C Bit1 熄灭背光"),
+                StepOption::simple("1 档").with_sublabel("低亮柔光 · 暗室适用"),
+                StepOption::simple("2 档").with_sublabel("中低亮度"),
+                StepOption::simple("3 档").with_sublabel("均衡推荐亮度"),
+                StepOption::simple("4 档").with_sublabel("最大背光亮度"),
+            ],
+            selected_index: selected_step,
+            disabled: !ctrl_enabled,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| {
+            let enabled = idx != 0;
+            let brightness = (idx as u8).min(4);
+            level_cb(
+                KeyboardQuickAction::SetKeyboardBasic {
+                    enabled,
+                    brightness,
+                },
+                cx,
+            );
+        },
+    );
 
     let kb_controls = div()
-        .p(px(14.))
-        .rounded(px(10.))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
+        .p(px(16.))
+        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .bg(palette.surface_elevated)
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px(14.))
         .child(
             div()
                 .flex()
@@ -124,7 +125,7 @@ where
                         .child(
                             div()
                                 .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.fg)
                                 .child("背光总开关"),
                         )
@@ -142,7 +143,7 @@ where
                 .child(
                     Switch::new("kb-power-switch")
                         .checked(cur_enabled)
-                        .disabled(!ctrl_enabled || st.is_none())
+                        .disabled(!ctrl_enabled)
                         .label(if cur_enabled { "开启" } else { "关闭" })
                         .on_change(move |checked, _, cx| {
                             toggle_cb(
@@ -157,29 +158,17 @@ where
         )
         .child(
             div()
-                .pt(px(10.))
+                .pt(px(12.))
                 .border_t_1()
-                .border_color(palette.border.opacity(0.65))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(palette.fg)
-                        .child("亮度档位（0–4 档）"),
-                )
-                .child(level_buttons),
+                .border_color(palette.border)
+                .child(brightness_slider),
         );
 
     let kb_card = div()
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -198,7 +187,7 @@ where
                         .child(
                             div()
                                 .size(px(34.))
-                                .rounded(px(9.))
+                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
                                 .bg(palette.accent_soft)
                                 .flex()
                                 .items_center()
@@ -236,11 +225,9 @@ where
         .child(
             div()
                 .px(px(12.))
-                .py(px(10.))
-                .rounded(px(10.))
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
+                .py(px(9.))
+                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .bg(palette.surface_elevated)
                 .text_size(px(12.))
                 .text_color(palette.fg_muted)
                 .child("0x078C 开关与 0–4 档亮度已解锁（亮度档位可在暗光环境下手动微调复核）；单区 RGB 调色（0x0769–0x076B）暂未生效，仍由护栏保持只读拦截。"),
@@ -265,7 +252,7 @@ where
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -281,7 +268,11 @@ where
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Icon::new(IconName::Sparkles).size(px(18.)).text_color(palette.violet))
+                        .child(
+                            Icon::new(IconName::Sparkles)
+                                .size(px(18.))
+                                .text_color(palette.violet),
+                        )
                         .child(
                             div()
                                 .text_size(px(15.))
@@ -334,7 +325,7 @@ where
                 .gap(px(6.))
                 .pt(px(8.))
                 .border_t_1()
-                .border_color(palette.border.opacity(0.65))
+                .border_color(palette.border)
                 .child(hotkey_row("Fn + 性能模式键", "循环切换办公 / 均衡 / 狂暴模式", "实时同步界面与托盘", palette))
                 .child(hotkey_row("一键强冷键", "开启或关闭全速风扇散热", "同步强冷状态指示", palette))
                 .child(hotkey_row("键盘亮度键", "调整单区背光亮度 0–4 档", "弹出档位 OSD 提示", palette))
@@ -354,11 +345,9 @@ fn metric_tile(label: &'static str, value: String, palette: &Palette) -> AnyElem
     div()
         .flex_1()
         .min_w_0()
-        .p(px(14.))
-        .rounded(px(10.))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
+        .p(px(13.))
+        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .bg(palette.surface_elevated)
         .flex()
         .flex_col()
         .gap(px(4.))
@@ -388,10 +377,8 @@ fn hotkey_row(
         .gap(px(12.))
         .px(px(10.))
         .py(px(7.))
-        .rounded(px(8.))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border.opacity(0.65))
+        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .bg(palette.surface_elevated)
         .text_size(px(12.))
         .child(
             div()

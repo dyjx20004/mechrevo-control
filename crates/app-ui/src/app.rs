@@ -81,7 +81,12 @@ impl AppHost {
             audit_path_display,
         );
         store.window_hidden = start_minimized;
+        store.surface_theme = prefs.surface_theme;
+        store.accent = prefs.accent;
+        store.radius = prefs.radius;
+        store.glow = prefs.glow;
         store.skin = prefs.skin;
+        store.theme_mode = prefs.surface_theme.theme_mode();
         store.auto_refresh_on_power = prefs.auto_refresh_on_power;
         store.ac_refresh_hz = prefs.ac_refresh_hz;
         store.dc_refresh_hz = prefs.dc_refresh_hz;
@@ -127,7 +132,7 @@ impl AppHost {
         let pump_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(50))
                     .await;
                 let ok = this
                     .update(cx, |host, cx| {
@@ -152,8 +157,12 @@ impl AppHost {
 
     pub fn save_prefs(&self) {
         UiPrefs {
+            surface_theme: self.store.surface_theme,
+            accent: self.store.accent,
+            radius: self.store.radius,
+            glow: self.store.glow,
             skin: self.store.skin,
-            theme: self.store.theme_mode,
+            theme: self.store.surface_theme.theme_mode(),
             minimize_to_tray: self.store.minimize_to_tray,
             last_tab: self.store.active_tab,
             auto_refresh_on_power: self.store.auto_refresh_on_power,
@@ -501,6 +510,12 @@ impl AppHost {
                     self.store.busy_actions.remove(action);
                     match result {
                         Ok(CommandOutcome::WriteLockChanged { read_only }) => {
+                            if let Some(h) = self.store.health.as_mut() {
+                                h.read_only = read_only;
+                            }
+                            if let Some(st) = self.store.state.as_mut() {
+                                st.read_only = read_only;
+                            }
                             if read_only {
                                 self.store.push_toast(ToastLevel::Info, "已重新锁定只读保护");
                             } else {
@@ -512,6 +527,15 @@ impl AppHost {
                             }
                         }
                         Ok(CommandOutcome::ModeChanged(res)) => {
+                            if let Some(st) = self.store.state.as_mut() {
+                                st.mode = res.mode;
+                                st.mode_register_0x0751 = res.register_0x0751;
+                                st.custom_mode_flag_0x0726 = res.custom_flag_0x0726;
+                                st.fan_boost = res.fan_boost;
+                                if res.power_limits_written {
+                                    st.power_limits = res.power_limits;
+                                }
+                            }
                             if res.power_limits_written {
                                 self.store.draft_pl = Some(res.power_limits);
                                 self.store.draft_pl_dirty = false;
@@ -532,6 +556,11 @@ impl AppHost {
                             }
                         }
                         Ok(CommandOutcome::FanBoostChanged(res)) => {
+                            if let Some(st) = self.store.state.as_mut() {
+                                st.fan_boost = res.enabled;
+                                st.mode_register_0x0751 = res.register_0x0751;
+                                st.mode = res.mode;
+                            }
                             self.store.push_toast(
                                 ToastLevel::Success,
                                 if res.enabled {
@@ -561,12 +590,29 @@ impl AppHost {
                             );
                         }
                         Ok(CommandOutcome::BatteryModeChanged(res)) => {
+                            if let Some(st) = self.store.state.as_mut() {
+                                st.battery_mode = Some(res.mode);
+                                st.battery_register_0x07a6 = res.register_0x07a6;
+                            }
                             self.store.push_toast(
                                 ToastLevel::Success,
                                 format!("电池保护模式已切换为 {:?}", res.mode),
                             );
                         }
                         Ok(CommandOutcome::KeyboardChanged(res)) => {
+                            // 用 EC 回读实测字节即时同步 UI，无需等待全量 134 字节状态重读。
+                            if let Some(st) = self.store.state.as_mut() {
+                                let raw = res.register_0x078c;
+                                let power_disabled = (raw & 0x02) != 0;
+                                let brightness = (raw & 0xE0) >> 5;
+                                st.keyboard.raw_0x078c = raw;
+                                st.keyboard.raw_hex = format!("0x{raw:02X}");
+                                st.keyboard.power_disabled = power_disabled;
+                                st.keyboard.enabled = !power_disabled;
+                                st.keyboard.brightness = brightness;
+                                st.keyboard.brightness_in_range_0_4 = brightness <= 4;
+                                st.keyboard.setter_valid_flag_bit4 = (raw & 0x10) != 0;
+                            }
                             let msg = if res.enabled {
                                 format!(
                                     "键盘背光已开启 · {} / 4 档（0x{:02X}）",
@@ -775,7 +821,12 @@ impl Render for MechrevoApp {
             }
         }
         let store_ref = &self.host.read(cx).store;
-        let palette = Palette::for_skin(store_ref.skin, store_ref.theme_mode);
+        let palette = Palette::build(
+            store_ref.surface_theme,
+            store_ref.accent,
+            store_ref.radius,
+            store_ref.glow,
+        );
         let active_tab = store_ref.active_tab;
         let is_offline = store_ref.offline_error.is_some();
 
@@ -909,9 +960,9 @@ impl Render for MechrevoApp {
                             div()
                                 .absolute()
                                 .left(px(0.))
-                                .top(px(8.))
-                                .bottom(px(8.))
-                                .w(px(3.))
+                                .top(px(7.))
+                                .bottom(px(7.))
+                                .w(px(2.))
                                 .rounded(px(999.))
                                 .bg(palette.accent),
                         )
@@ -949,10 +1000,8 @@ impl Render for MechrevoApp {
         } else {
             "控制已解锁"
         };
-        let is_dark = store_ref.theme_mode.is_dark();
-        let cur_skin_label = store_ref.skin.label();
+        let is_dark = store_ref.surface_theme.is_dark();
         let theme_h = host_entity.clone();
-        let skin_h = host_entity.clone();
         let side_wl_h = host_entity.clone();
         let side_inp = self.unlock_input.clone();
 
@@ -985,30 +1034,23 @@ impl Render for MechrevoApp {
                         }),
                 )
                 .child(
-                    Button::new("skin-cycle")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Palette)
-                        .label(format!("皮肤 · {cur_skin_label}"))
-                        .on_click(move |_, _, cx| {
-                            skin_h.update(cx, |host, cx| {
-                                host.store.skin = host.store.skin.next();
-                                apply_to_gpui(host.store.skin, host.store.theme_mode, cx);
-                                host.save_prefs();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .child(
                     Button::new("theme-toggle")
                         .small()
                         .ghost()
                         .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                        .label(if is_dark { "浅色外观" } else { "深色外观" })
+                        .label(if is_dark { "白昼冷晶" } else { "深空黑曜" })
                         .on_click(move |_, _, cx| {
                             theme_h.update(cx, |host, cx| {
-                                host.store.theme_mode = host.store.theme_mode.toggle();
-                                apply_to_gpui(host.store.skin, host.store.theme_mode, cx);
+                                let next = host.store.surface_theme.toggle_polarity();
+                                host.store.surface_theme = next;
+                                host.store.theme_mode = next.theme_mode();
+                                apply_to_gpui(
+                                    host.store.surface_theme,
+                                    host.store.accent,
+                                    host.store.radius,
+                                    host.store.glow,
+                                    cx,
+                                );
                                 host.save_prefs();
                                 cx.notify();
                             });
@@ -1440,15 +1482,52 @@ impl Render for MechrevoApp {
                 let h = host_entity.clone();
                 render_settings(store_ref, &palette, move |act, cx| {
                     h.update(cx, |host, cx| match act {
-                        SettingsAction::SetSkin(skin) => {
-                            host.store.skin = skin;
-                            apply_to_gpui(skin, host.store.theme_mode, cx);
+                        SettingsAction::SetSurface(surface) => {
+                            host.store.surface_theme = surface;
+                            host.store.theme_mode = surface.theme_mode();
+                            apply_to_gpui(
+                                host.store.surface_theme,
+                                host.store.accent,
+                                host.store.radius,
+                                host.store.glow,
+                                cx,
+                            );
                             host.save_prefs();
                             cx.notify();
                         }
-                        SettingsAction::SetTheme(mode) => {
-                            host.store.theme_mode = mode;
-                            apply_to_gpui(host.store.skin, mode, cx);
+                        SettingsAction::SetAccent(accent) => {
+                            host.store.accent = accent;
+                            apply_to_gpui(
+                                host.store.surface_theme,
+                                host.store.accent,
+                                host.store.radius,
+                                host.store.glow,
+                                cx,
+                            );
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        SettingsAction::SetRadius(radius) => {
+                            host.store.radius = radius;
+                            apply_to_gpui(
+                                host.store.surface_theme,
+                                host.store.accent,
+                                host.store.radius,
+                                host.store.glow,
+                                cx,
+                            );
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        SettingsAction::SetGlow(glow) => {
+                            host.store.glow = glow;
+                            apply_to_gpui(
+                                host.store.surface_theme,
+                                host.store.accent,
+                                host.store.radius,
+                                host.store.glow,
+                                cx,
+                            );
                             host.save_prefs();
                             cx.notify();
                         }

@@ -1,8 +1,8 @@
 //! 性能与散热视图：分段 Tab 整合「模式与功耗墙」「16 档风扇曲线」「场景方案」。
 
 use gpui::{
-    AnyElement, App, Bounds, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Styled, Window, div, linear_color_stop, linear_gradient, px,
+    AnyElement, App, Bounds, Entity, FontWeight, IntoElement, ParentElement, Pixels, Point, Styled,
+    Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::slider::{Slider, SliderState};
@@ -11,10 +11,10 @@ use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits, PresetMode, default_power_limits};
 use hw_core::validate_power_limits;
 
-use crate::components::led_meter::hud_corner_brackets;
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, PerfSubTab};
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
+use crate::theme::{MONO_FONT_FAMILY, Palette};
 use crate::views::fan_curve::{FanCurveAction, render_fan_curve};
 
 pub enum PerfAction {
@@ -115,159 +115,163 @@ where
     let busy = store.is_busy("set_mode");
     let geek = store.geek_mode;
 
-    let modes = [
-        (
-            PerfMode::Office,
-            "办公静音",
-            "0xA0",
-            "低噪静音与离电长续航",
-            default_power_limits(PresetMode::Office),
-            IconName::Leaf,
-            palette.success,
-        ),
-        (
-            PerfMode::Gaming,
-            "均衡游戏",
-            "0x00",
-            "性能与噪音最佳平衡点",
-            default_power_limits(PresetMode::Gaming),
-            IconName::Gauge,
-            palette.accent,
-        ),
-        (
-            PerfMode::Turbo,
-            "狂暴释放",
-            "0x10",
-            "重载渲染与高帧率释放",
-            default_power_limits(PresetMode::Turbo),
-            IconName::Zap,
-            palette.turbo,
-        ),
-        (
-            PerfMode::Custom,
-            "自定义模式",
-            "0x0726 Bit7",
-            "自由设定功耗墙与风扇曲线",
-            store
-                .draft_pl
-                .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 }),
-            IconName::SlidersHorizontal,
-            palette.violet,
-        ),
+    let modes_order = [
+        PerfMode::Office,
+        PerfMode::Gaming,
+        PerfMode::Turbo,
+        PerfMode::Custom,
     ];
+    let selected_idx = match active_mode {
+        Some(PerfMode::Office) => 0,
+        Some(PerfMode::Gaming) => 1,
+        Some(PerfMode::Turbo) => 2,
+        Some(PerfMode::Custom) => 3,
+        None => 1,
+    };
+    let custom_ref = store
+        .draft_pl
+        .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 });
+    let (cur_title, cur_desc, cur_pl, cur_code, cur_accent, cur_icon) = match active_mode {
+        Some(PerfMode::Office) => (
+            "办公静音",
+            "低噪静音与离电长续航，适合文档办公、网页与影音场景。",
+            default_power_limits(PresetMode::Office),
+            "0xA0",
+            palette.success,
+            IconName::Leaf,
+        ),
+        Some(PerfMode::Turbo) => (
+            "狂暴释放",
+            "重载渲染与高帧率释放，持续高功耗输出。",
+            default_power_limits(PresetMode::Turbo),
+            "0x10",
+            palette.turbo,
+            IconName::Zap,
+        ),
+        Some(PerfMode::Custom) => (
+            "自定义模式",
+            "自由设定 PL1/PL2/PL4 功耗墙与 16 档风扇转速曲线。",
+            custom_ref,
+            "0x0726 Bit7",
+            palette.violet,
+            IconName::SlidersHorizontal,
+        ),
+        _ => (
+            "均衡游戏",
+            "性能与噪音最佳平衡点，推荐日常与多数游戏使用。",
+            default_power_limits(PresetMode::Gaming),
+            "0x00",
+            palette.accent,
+            IconName::Gauge,
+        ),
+    };
+    let ref_text = if geek {
+        format!(
+            "参考功耗 {}/{}/{} W · {cur_code}",
+            cur_pl.pl1, cur_pl.pl2, cur_pl.pl4
+        )
+    } else {
+        format!("参考功耗 {}/{}/{} W", cur_pl.pl1, cur_pl.pl2, cur_pl.pl4)
+    };
 
-    let mut cards_row = div().flex().gap(px(12.)).w_full();
-    for (mode, title, code, desc, ref_pl, icon, accent) in modes {
-        let is_active = active_mode == Some(mode);
-        let cb = on_action.clone();
-        let footer_text = if geek {
-            format!("{}/{}/{}W · {code}", ref_pl.pl1, ref_pl.pl2, ref_pl.pl4)
-        } else {
-            format!("参考 {}/{}/{} W", ref_pl.pl1, ref_pl.pl2, ref_pl.pl4)
-        };
-        let mut card = div()
-            .id(("perf-card", mode as usize))
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .p(px(16.))
-            .rounded(px(palette.card_radius))
-            .bg(linear_gradient(
-                145.0,
-                linear_color_stop(
-                    accent.opacity(if is_active {
-                        if palette.is_dark { 0.24 } else { 0.16 }
-                    } else if palette.is_dark {
-                        0.10
-                    } else {
-                        0.06
-                    }),
-                    0.0,
+    let mode_cb = on_action.clone();
+    let mode_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "perf-mode-slider",
+            title: Some("运行档位"),
+            badge_text: Some(cur_title.to_string()),
+            options: vec![
+                StepOption::simple("办公静音")
+                    .with_sublabel("35 / 35 / 70W")
+                    .with_accent(palette.success),
+                StepOption::simple("均衡游戏")
+                    .with_sublabel("65 / 65 / 100W")
+                    .with_accent(palette.accent),
+                StepOption::simple("狂暴释放")
+                    .with_sublabel("90 / 90 / 100W")
+                    .with_accent(palette.turbo),
+                StepOption::simple("自定义模式")
+                    .with_sublabel("自由功耗与曲线")
+                    .with_accent(palette.violet),
+            ],
+            selected_index: selected_idx,
+            disabled: !can_write || busy,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| {
+            if let Some(&mode) = modes_order.get(idx) {
+                mode_cb(PerfAction::SelectMode(mode), cx);
+            }
+        },
+    );
+
+    let mode_master_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .size(px(34.))
+                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                                .bg(cur_accent.opacity(0.14))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(cur_icon).size(px(17.)).text_color(cur_accent)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.fg)
+                                        .child("性能模式主控"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(palette.fg_muted)
+                                        .child(cur_desc),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(12.))
+                        .text_color(palette.fg_muted)
+                        .child(ref_text),
                 ),
-                linear_color_stop(palette.card_bottom, 0.85),
-            ))
-            .border_1()
-            .border_color(if is_active {
-                accent.opacity(0.75)
-            } else {
-                accent.opacity(0.24)
-            })
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(palette.card_radius.max(6.0)))
-                    .right(px(palette.card_radius.max(6.0)))
-                    .h(px(if is_active { 3. } else { 2. }))
-                    .rounded_b(px(2.))
-                    .bg(accent.opacity(if is_active { 1.0 } else { 0.55 })),
-            )
-            .when_enabled(can_write && !busy, |d| {
-                d.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cb(PerfAction::SelectMode(mode), cx);
-                })
-            });
-        if is_active {
-            card = card.shadow(vec![palette.glow_shadow(accent.opacity(0.28), 18.0)]);
-        }
-        if palette.skin == UiSkin::MechaHud {
-            card = card.children(hud_corner_brackets(accent));
-        }
-        let card = card
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .size(px(34.))
-                            .rounded(px(9.))
-                            .bg(accent.opacity(0.14))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(icon).size(px(17.)).text_color(accent)),
-                    )
-                    .children(if is_active {
-                        Some(protocol_badge("生效中", BadgeTone::Accent, palette))
-                    } else {
-                        None
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.fg)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(palette.fg_muted)
-                            .child(desc),
-                    ),
-            )
-            .child(
-                div()
-                    .pt(px(2.))
-                    .text_size(px(11.5))
-                    .font_family(MONO_FONT_FAMILY)
-                    .text_color(palette.fg_subtle)
-                    .child(footer_text),
-            );
-        cards_row = cards_row.child(card);
-    }
+        )
+        .child(
+            div()
+                .p(px(16.))
+                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .bg(palette.surface_elevated)
+                .child(mode_slider),
+        );
 
     // 自定义 CPU 功耗墙工作区
     let draft = store
@@ -362,13 +366,16 @@ where
                             )
                             .child(
                                 div()
-                                    .w(px(62.))
+                                    .px(px(9.))
+                                    .py(px(2.5))
+                                    .rounded(px(999.))
+                                    .bg(palette.accent_soft)
                                     .flex()
                                     .justify_center()
                                     .font_family(MONO_FONT_FAMILY)
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(palette.fg)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.accent)
                                     .child(format!("{val} W")),
                             )
                             .child(
@@ -489,7 +496,7 @@ where
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(cards_row)
+        .child(mode_master_card)
         .child(panel)
         .into_any_element()
 }
@@ -663,11 +670,3 @@ where
         .child(list)
         .into_any_element()
 }
-
-trait WhenEnabled: Sized {
-    fn when_enabled(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if cond { f(self) } else { self }
-    }
-}
-
-impl<T> WhenEnabled for T {}

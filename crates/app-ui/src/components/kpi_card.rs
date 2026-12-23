@@ -1,14 +1,10 @@
-//! 统一 Bento KPI 卡片容器（适配 3 套皮肤：立体微渐变、顶部光带、`MechaHud` 战术角标）。
+//! 统一烟熏黑曜 KPI 卡片容器（无顶部彩条、极细 1px 边框）。
 
-use gpui::{
-    AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, linear_color_stop,
-    linear_gradient, px,
-};
+use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 
-use crate::components::led_meter::hud_corner_brackets;
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
+use crate::theme::{MONO_FONT_FAMILY, Palette};
 
 #[allow(dead_code)]
 pub struct KpiCardProps<'a> {
@@ -25,48 +21,16 @@ pub struct KpiCardProps<'a> {
 
 #[allow(dead_code)]
 pub fn render_kpi_card(props: KpiCardProps<'_>, palette: &Palette) -> AnyElement {
-    let radius = px(palette.card_radius);
     let mut card = div()
-        .relative()
         .flex()
         .flex_col()
         .gap(px(10.))
         .p(px(16.))
-        .rounded(radius)
-        .bg(palette.card_gradient())
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
         .border_1()
-        .border_color(if palette.skin == UiSkin::CyberGlass {
-            props.icon_color.opacity(0.28)
-        } else {
-            palette.border
-        })
-        .min_w_0()
-        .overflow_hidden();
-
-    if palette.skin == UiSkin::CyberGlass {
-        card = card.shadow(vec![palette.glow_shadow(props.icon_color.opacity(0.12), 16.0)]);
-    }
-
-    // 顶部 2px 模式/指标发光色带（缩进至圆角切点内侧，避免 GPUI 矩形裁切导致两角凸出）
-    let bar_inset = px(palette.card_radius.max(6.0));
-    card = card.child(
-        div()
-            .absolute()
-            .top_0()
-            .left(bar_inset)
-            .right(bar_inset)
-            .h(px(2.))
-            .rounded_b(px(2.))
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(props.icon_color.opacity(0.85), 0.0),
-                linear_color_stop(palette.accent_secondary.opacity(0.35), 1.0),
-            )),
-    );
-
-    if palette.skin == UiSkin::MechaHud {
-        card = card.children(hud_corner_brackets(props.icon_color));
-    }
+        .border_color(palette.border)
+        .min_w_0();
 
     // 顶部标题与图标徽章
     card = card.child(
@@ -84,7 +48,7 @@ pub fn render_kpi_card(props: KpiCardProps<'_>, palette: &Palette) -> AnyElement
                     .child(
                         div()
                             .size(px(30.))
-                            .rounded(px(if palette.skin == UiSkin::MechaHud { 4. } else { 8. }))
+                            .rounded(px((palette.card_radius - 2.0).max(4.0)))
                             .bg(props.icon_bg)
                             .flex()
                             .items_center()

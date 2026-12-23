@@ -1,4 +1,4 @@
-//! 显示与显卡视图：刷新率管理、原厂 ICC 色彩校色与独显 dGPU 周期重置。
+//! 显示与显卡视图：分段刻度刷新率滑块、原厂 ICC 色彩校色与独显 dGPU 周期重置。
 
 use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -6,6 +6,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -30,26 +31,40 @@ where
         "未检测到主显示器".to_string()
     };
 
-    let mut hz_buttons = div().flex().items_center().gap(px(8.)).flex_wrap();
-    let hz_list = if dr.supported_hz.is_empty() {
+    let mut hz_list = if dr.supported_hz.is_empty() {
         vec![60, 120, 240]
     } else {
         dr.supported_hz.clone()
     };
-    for hz in hz_list {
-        let active = dr.current_hz == hz;
-        let cb = on_action.clone();
-        hz_buttons = hz_buttons.child(
-            if active {
-                Button::new(("dg-hz", hz as usize)).primary()
-            } else {
-                Button::new(("dg-hz", hz as usize)).secondary()
+    hz_list.sort_unstable();
+    hz_list.dedup();
+    let cur_hz_idx = hz_list
+        .iter()
+        .position(|&h| h == dr.current_hz)
+        .unwrap_or(hz_list.len().saturating_sub(1));
+    let hz_options: Vec<StepOption> = hz_list
+        .iter()
+        .map(|h| StepOption::simple(format!("{h} Hz")))
+        .collect();
+    let hz_for_cb = hz_list.clone();
+    let hz_cb = on_action.clone();
+    let hz_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "dg-hz-slider",
+            title: Some("目标刷新率"),
+            badge_text: Some(format!("{} Hz", dr.current_hz)),
+            options: hz_options,
+            selected_index: cur_hz_idx,
+            disabled: false,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| {
+            if let Some(&hz) = hz_for_cb.get(idx) {
+                hz_cb(DisplayGpuAction::SetRefreshRate(hz), cx);
             }
-            .small()
-            .label(format!("{hz} Hz"))
-            .on_click(move |_, _, cx| cb(DisplayGpuAction::SetRefreshRate(hz), cx)),
-        );
-    }
+        },
+    );
 
     let power_cb = on_action.clone();
     let mode_cb = on_action.clone();
@@ -57,12 +72,12 @@ where
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
         .flex_col()
-        .gap(px(14.))
+        .gap(px(16.))
         .child(
             div()
                 .flex()
@@ -76,12 +91,16 @@ where
                         .child(
                             div()
                                 .size(px(34.))
-                                .rounded(px(9.))
+                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
                                 .bg(palette.accent_soft)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(IconName::Monitor).size(px(17.)).text_color(palette.accent)),
+                                .child(
+                                    Icon::new(IconName::Monitor)
+                                        .size(px(17.))
+                                        .text_color(palette.accent),
+                                ),
                         )
                         .child(
                             div()
@@ -124,12 +143,16 @@ where
                         ),
                 ),
         )
-        .child(hz_buttons)
         .child(
             div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(palette.border.opacity(0.65))
+                .p(px(14.))
+                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .bg(palette.surface_elevated)
+                .child(hz_slider),
+        )
+        .child(
+            div()
+                .pt(px(4.))
                 .flex()
                 .items_center()
                 .gap(px(24.))
@@ -174,7 +197,7 @@ where
         .min_w_0()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -190,7 +213,11 @@ where
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Icon::new(IconName::Palette).size(px(18.)).text_color(palette.violet))
+                        .child(
+                            Icon::new(IconName::Palette)
+                                .size(px(18.))
+                                .text_color(palette.violet),
+                        )
                         .child(
                             div()
                                 .text_size(px(15.))
@@ -267,7 +294,7 @@ where
         .min_w_0()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -283,7 +310,11 @@ where
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Icon::new(IconName::Layers).size(px(18.)).text_color(palette.warning))
+                        .child(
+                            Icon::new(IconName::Layers)
+                                .size(px(18.))
+                                .text_color(palette.warning),
+                        )
                         .child(
                             div()
                                 .text_size(px(15.))

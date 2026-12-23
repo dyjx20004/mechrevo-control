@@ -1,18 +1,17 @@
-//! 电池与电源视图：深度健康大卡 + 3 列充电保护策略卡片。
+//! 电池与电源视图：深度健康大卡（去嵌套边框）+ 3 档充电保护策略分段刻度滑块。
 
 use gpui::{
     AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
     linear_gradient, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 use hw_core::registers::BatteryMode;
 
-use crate::components::led_meter::led_meter_battery;
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
+use crate::theme::{MONO_FONT_FAMILY, Palette};
 
 pub fn render_battery_power<F>(store: &AppStore, palette: &Palette, on_set_battery: F) -> AnyElement
 where
@@ -42,7 +41,9 @@ where
         tel.and_then(|t| t.battery_deep.full_charged_capacity_mwh),
         tel.and_then(|t| t.battery_deep.designed_capacity_mwh),
     ) {
-        (Some(full), Some(des)) => format!("{:.1} / {:.1} Wh", full as f64 / 1000.0, des as f64 / 1000.0),
+        (Some(full), Some(des)) => {
+            format!("{:.1} / {:.1} Wh", full as f64 / 1000.0, des as f64 / 1000.0)
+        }
         (None, Some(des)) => format!("-- / {:.1} Wh", des as f64 / 1000.0),
         _ => "--".to_string(),
     };
@@ -76,7 +77,7 @@ where
         .w_full()
         .p(px(22.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -130,14 +131,12 @@ where
                                 .child("%"),
                         ),
                 )
-                .child(if palette.skin == UiSkin::MechaHud {
-                    led_meter_battery(f32::from(pct_num) / 100.0, 16, palette, 10.0)
-                } else {
+                .child(
                     div()
                         .w_full()
-                        .h(px(9.))
+                        .h(px(7.))
                         .rounded(px(999.))
-                        .bg(palette.card_hover)
+                        .bg(palette.surface_elevated)
                         .overflow_hidden()
                         .child(
                             div()
@@ -148,9 +147,8 @@ where
                                     linear_color_stop(palette.success, 0.0),
                                     linear_color_stop(palette.accent, 1.0),
                                 )),
-                        )
-                        .into_any_element()
-                })
+                        ),
+                )
                 .child(div().flex().child(protocol_badge(status_label, status_tone, palette))),
         )
         .child(
@@ -178,173 +176,169 @@ where
                 ),
         );
 
-    // 充电保护策略（3 列等宽）
+    // 充电保护策略（3 档分段刻度滑块：0=Low 工作站护电, 1=Middle 平衡护电, 2=High 长效满电）
     let cur_mode = st.and_then(|s| s.battery_mode);
     let can_write = store.can_write();
     let busy = store.is_busy("battery_mode");
-
-    let mut bat_cards = div().flex().gap(px(14.)).w_full();
-    for (mode, title, desc, bits, icon, tone_color) in [
-        (
-            BatteryMode::High,
-            "长效满电 High",
-            "充电至 100%，适合移动外出前准备充足续航。",
-            "0x00 (Bit4-5)",
-            IconName::BatteryFull,
-            palette.accent,
-        ),
-        (
-            BatteryMode::Middle,
-            "平衡护电 Middle",
-            "维持中位电量阈值，兼顾随时离电与电池寿命。",
-            "0x10 (Bit4-5)",
-            IconName::BatteryMedium,
-            palette.success,
-        ),
-        (
-            BatteryMode::Low,
-            "工作站养护 Low",
-            "低截止阈值保护电芯，适合长期插电桌面使用。",
-            "0x20 (Bit4-5)",
-            IconName::BatteryLow,
+    let modes_order = [BatteryMode::Low, BatteryMode::Middle, BatteryMode::High];
+    let selected_idx = match cur_mode {
+        Some(BatteryMode::Low) => 0,
+        Some(BatteryMode::Middle) => 1,
+        Some(BatteryMode::High) => 2,
+        None => 2,
+    };
+    let (policy_badge, policy_advice, policy_accent) = match cur_mode {
+        Some(BatteryMode::Low) => (
+            "工作站护电",
+            "低截止阈值保护电芯，适合长期插电固定在桌面使用，显著减缓循环老化。",
             palette.warning,
         ),
-    ] {
-        let active = cur_mode == Some(mode);
-        let cb = on_set_battery.clone();
-        bat_cards = bat_cards.child(
+        Some(BatteryMode::Middle) => (
+            "平衡护电",
+            "维持中位电量阈值，兼顾日常随时离电使用与电池长期寿命。",
+            palette.success,
+        ),
+        Some(BatteryMode::High) => (
+            "长效满电",
+            "充电至 100%，适合移动办公或外出差旅前储备充足续航。",
+            palette.accent,
+        ),
+        None => (
+            "同步中",
+            "正在读取电池健康保护寄存器状态...",
+            palette.fg_subtle,
+        ),
+    };
+
+    let cb = on_set_battery.clone();
+    let policy_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "bat-policy-slider",
+            title: Some("充电截止策略"),
+            badge_text: Some(policy_badge.to_string()),
+            options: vec![
+                StepOption::simple("工作站护电")
+                    .with_sublabel("0x20 · 长期插电养护")
+                    .with_accent(palette.warning),
+                StepOption::simple("平衡护电")
+                    .with_sublabel("0x10 · 续航与寿命均衡")
+                    .with_accent(palette.success),
+                StepOption::simple("长效满电")
+                    .with_sublabel("0x00 · 充满 100%")
+                    .with_accent(palette.accent),
+            ],
+            selected_index: selected_idx,
+            disabled: !can_write || busy,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| {
+            if let Some(&mode) = modes_order.get(idx) {
+                cb(mode, cx);
+            }
+        },
+    );
+
+    let policy_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .p(px(18.))
-                .rounded(px(palette.card_radius))
-                .bg(if active {
-                    linear_gradient(
-                        150.0,
-                        linear_color_stop(tone_color.opacity(0.18), 0.0),
-                        linear_color_stop(palette.card_bottom, 1.0),
-                    )
-                    .into()
-                } else {
-                    palette.card_gradient()
-                })
-                .border_1()
-                .border_color(if active {
-                    tone_color.opacity(0.65)
-                } else {
-                    palette.border
-                })
                 .flex()
-                .flex_col()
-                .gap(px(12.))
+                .items_center()
+                .justify_between()
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .size(px(34.))
+                                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                                .bg(policy_accent.opacity(0.14))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::ShieldCheck)
+                                        .size(px(17.))
+                                        .text_color(policy_accent),
+                                ),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(9.))
+                                .flex_col()
+                                .gap(px(1.))
                                 .child(
                                     div()
-                                        .size(px(32.))
-                                        .rounded(px(9.))
-                                        .bg(tone_color.opacity(0.14))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(Icon::new(icon).size(px(17.)).text_color(tone_color)),
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.fg)
+                                        .child("充电保护策略"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.fg)
-                                        .child(title),
+                                        .text_size(px(12.))
+                                        .text_color(palette.fg_muted)
+                                        .child("读改写保留 0x07A6 其他功能位，即选即生效"),
                                 ),
-                        )
-                        .children(if active {
-                            Some(protocol_badge("生效中", BadgeTone::Accent, palette))
-                        } else {
-                            None
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(palette.fg_muted)
-                        .child(desc),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(4.))
-                        .child(if geek {
-                            div()
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_size(px(11.))
-                                .text_color(palette.fg_subtle)
-                                .child(bits)
-                        } else {
-                            div()
-                        })
-                        .child(
-                            if active {
-                                Button::new(("bat-btn", mode as usize)).primary()
-                            } else {
-                                Button::new(("bat-btn", mode as usize)).secondary()
-                            }
-                            .small()
-                            .label(if active { "当前策略" } else { "切换至此" })
-                            .loading(busy)
-                            .disabled(!can_write || busy || active)
-                            .on_click(move |_, _, cx| cb(mode, cx)),
                         ),
-                ),
-        );
-    }
-
-    let policy_header = div()
-        .flex()
-        .items_center()
-        .justify_between()
+                )
+                .children(if geek {
+                    st.map(|s| {
+                        div()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(12.))
+                            .text_color(palette.fg_muted)
+                            .child(format!("0x07A6 = 0x{:02X}", s.battery_register_0x07a6))
+                    })
+                } else {
+                    None
+                }),
+        )
         .child(
             div()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.fg)
-                .child("充电保护策略"),
+                .p(px(16.))
+                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .bg(palette.surface_elevated)
+                .child(policy_slider),
         )
-        .children(if geek {
-            st.map(|s| {
-                div()
-                    .font_family(MONO_FONT_FAMILY)
-                    .text_size(px(12.))
-                    .text_color(palette.fg_muted)
-                    .child(format!("0x07A6 = 0x{:02X}", s.battery_register_0x07a6))
-            })
-        } else {
-            None
-        });
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                .bg(palette.surface_elevated)
+                .text_size(px(12.))
+                .text_color(palette.fg_muted)
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded(px(999.))
+                        .bg(policy_accent)
+                        .flex_shrink_0(),
+                )
+                .child(policy_advice),
+        );
 
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(14.))
         .child(health_card)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(policy_header)
-                .child(bat_cards),
-        )
+        .child(policy_card)
         .into_any_element()
 }
 
@@ -357,11 +351,9 @@ fn stat_tile(
     div()
         .flex_1()
         .min_w_0()
-        .p(px(12.))
-        .rounded(px(10.))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
+        .p(px(13.))
+        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .bg(palette.surface_elevated)
         .flex()
         .flex_col()
         .gap(px(4.))

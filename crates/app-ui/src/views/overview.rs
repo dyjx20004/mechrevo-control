@@ -9,12 +9,12 @@ use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits};
 
-use crate::components::led_meter::{hud_corner_brackets, led_meter, led_meter_battery};
 use crate::components::radial_gauge::radial_gauge;
 use crate::components::sparkline::sparkline_styled;
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, effective_pl_for_draft};
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin, mode_atmosphere_color};
+use crate::theme::{MONO_FONT_FAMILY, Palette, mode_atmosphere_color};
 
 pub enum OverviewAction {
     SetMode(PerfMode),
@@ -41,7 +41,6 @@ where
     let tel = store.telemetry.as_ref();
     let st = store.state.as_ref();
     let geek = store.geek_mode;
-    let skin = palette.skin;
 
     let active_mode = st.and_then(|s| s.mode);
     let can_write = store.can_write();
@@ -52,7 +51,7 @@ where
     let radius = px(palette.card_radius);
 
     // ------------------------------------------------------------------
-    // 1. 顶部 Hero 场景氛围卡
+    // 1. 顶部 Hero 光学控制坞（4 档性能模式滑块 + 强冷开关 + 刷新率紧凑滑块）
     // ------------------------------------------------------------------
     let pl_summary = st
         .map(|s| {
@@ -70,35 +69,46 @@ where
         })
         .unwrap_or_else(|| "正在同步功耗策略...".to_string());
 
-    let mut mode_pills = div().flex().items_center().gap(px(6.)).flex_wrap();
-    for (mode, label, icon) in [
-        (PerfMode::Office, "办公", IconName::Leaf),
-        (PerfMode::Gaming, "均衡", IconName::Gauge),
-        (PerfMode::Turbo, "狂暴", IconName::Zap),
-        (PerfMode::Custom, "自定义", IconName::SlidersHorizontal),
-    ] {
-        let is_active = active_mode == Some(mode);
-        let cb = on_action.clone();
-        let mut btn = Button::new(("hero-mode", mode as usize))
-            .small()
-            .icon(icon)
-            .label(label)
-            .loading(busy_mode)
-            .disabled(!can_write || busy_mode)
-            .on_click(move |_, _, cx| {
+    let mode_order = [
+        PerfMode::Office,
+        PerfMode::Gaming,
+        PerfMode::Turbo,
+        PerfMode::Custom,
+    ];
+    let mode_idx = match active_mode {
+        Some(PerfMode::Office) => 0,
+        Some(PerfMode::Gaming) => 1,
+        Some(PerfMode::Turbo) => 2,
+        Some(PerfMode::Custom) => 3,
+        None => 1,
+    };
+    let mode_cb = on_action.clone();
+    let hero_mode_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "hero-mode-slider",
+            title: Some("性能模式"),
+            badge_text: Some(mode_display_name(active_mode).to_string()),
+            options: vec![
+                StepOption::simple("办公静音").with_accent(palette.success),
+                StepOption::simple("均衡游戏").with_accent(palette.accent),
+                StepOption::simple("狂暴释放").with_accent(palette.turbo),
+                StepOption::simple("自定义模式").with_accent(palette.violet),
+            ],
+            selected_index: mode_idx,
+            disabled: !can_write || busy_mode,
+            compact: true,
+        },
+        palette,
+        move |idx, cx| {
+            if let Some(&mode) = mode_order.get(idx) {
                 if mode == PerfMode::Custom {
-                    cb(OverviewAction::GoToFanCurve, cx);
+                    mode_cb(OverviewAction::GoToFanCurve, cx);
                 } else {
-                    cb(OverviewAction::SetMode(mode), cx);
+                    mode_cb(OverviewAction::SetMode(mode), cx);
                 }
-            });
-        btn = if is_active {
-            btn.primary()
-        } else {
-            btn.secondary()
-        };
-        mode_pills = mode_pills.child(btn);
-    }
+            }
+        },
+    );
 
     let boost_cb = on_action.clone();
     let mut boost_btn = Button::new("hero-boost")
@@ -111,26 +121,43 @@ where
     boost_btn = if fan_boost {
         boost_btn.danger()
     } else {
-        boost_btn.outline()
+        boost_btn.secondary()
     };
-    mode_pills = mode_pills.child(boost_btn);
 
     let dr = &store.display_refresh;
-    let mut hz_pills = div().flex().items_center().gap(px(6.));
-    for hz in dr.quick_presets() {
-        let is_cur = dr.current_hz == hz;
-        let cb = on_action.clone();
-        hz_pills = hz_pills.child(
-            if is_cur {
-                Button::new(("hero-hz", hz as usize)).primary()
-            } else {
-                Button::new(("hero-hz", hz as usize)).ghost()
+    let mut hz_list = if dr.supported_hz.is_empty() {
+        vec![60, 120, 240]
+    } else {
+        dr.supported_hz.clone()
+    };
+    hz_list.sort_unstable();
+    hz_list.dedup();
+    let cur_hz_idx = hz_list
+        .iter()
+        .position(|&h| h == dr.current_hz)
+        .unwrap_or(hz_list.len().saturating_sub(1));
+    let hz_for_cb = hz_list.clone();
+    let hz_cb = on_action.clone();
+    let hero_hz_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "hero-hz-slider",
+            title: Some("屏幕刷新率"),
+            badge_text: Some(format!("{} Hz", dr.current_hz)),
+            options: hz_list
+                .iter()
+                .map(|h| StepOption::simple(format!("{h}")))
+                .collect(),
+            selected_index: cur_hz_idx,
+            disabled: false,
+            compact: true,
+        },
+        palette,
+        move |idx, cx| {
+            if let Some(&hz) = hz_for_cb.get(idx) {
+                hz_cb(OverviewAction::SetRefreshRate(hz), cx);
             }
-            .xsmall()
-            .label(format!("{hz} Hz"))
-            .on_click(move |_, _, cx| cb(OverviewAction::SetRefreshRate(hz), cx)),
-        );
-    }
+        },
+    );
 
     let mut profile_pills = div().flex().items_center().gap(px(6.)).flex_wrap();
     for (idx, prof) in store.profiles.iter().take(4).enumerate() {
@@ -147,51 +174,21 @@ where
         );
     }
 
-    let hero_angle = match skin {
-        UiSkin::IceBlade => 135.0,
-        UiSkin::CyberGlass => 120.0,
-        UiSkin::MechaHud => 165.0,
-    };
     let mut hero_card = div()
-        .relative()
         .w_full()
         .p(px(18.))
         .rounded(radius)
-        .bg(linear_gradient(
-            hero_angle,
-            linear_color_stop(
-                atmo.opacity(if palette.is_dark { 0.16 } else { 0.10 }),
-                0.0,
-            ),
-            linear_color_stop(palette.card_bottom, 0.72),
-        ))
+        .bg(palette.card)
         .border_1()
-        .border_color(atmo.opacity(if palette.is_dark { 0.42 } else { 0.35 }))
-        .shadow(vec![palette.glow_shadow(
-            atmo.opacity(if palette.is_dark { 0.22 } else { 0.10 }),
-            20.0,
-        )])
+        .border_color(palette.border)
         .flex()
         .flex_col()
-        .gap(px(14.))
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(radius)
-                .right(radius)
-                .h(px(2.5))
-                .rounded_b(px(2.))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(atmo, 0.0),
-                    linear_color_stop(palette.accent_secondary, 1.0),
-                )),
-        );
-
-    if skin == UiSkin::MechaHud {
-        hero_card = hero_card.children(hud_corner_brackets(atmo));
+        .gap(px(14.));
+    if palette.glow_factor > 0.0 {
+        hero_card = hero_card.shadow(vec![palette.glow_shadow(
+            atmo.opacity(if palette.is_dark { 0.14 } else { 0.06 }),
+            20.0,
+        )]);
     }
 
     hero_card = hero_card
@@ -200,7 +197,7 @@ where
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(16.))
+                .gap(px(14.))
                 .flex_wrap()
                 .child(
                     div()
@@ -209,16 +206,13 @@ where
                         .gap(px(12.))
                         .child(
                             div()
-                                .size(px(44.))
-                                .rounded(px(if skin == UiSkin::MechaHud { 6. } else { 12. }))
-                                .bg(atmo.opacity(0.18))
-                                .border_1()
-                                .border_color(atmo.opacity(0.55))
-                                .shadow(vec![palette.glow_shadow(atmo.opacity(0.32), 14.0)])
+                                .size(px(40.))
+                                .rounded(px((palette.card_radius - 1.0).max(5.0)))
+                                .bg(atmo.opacity(0.14))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(IconName::Gauge).size(px(22.)).text_color(atmo)),
+                                .child(Icon::new(IconName::Gauge).size(px(20.)).text_color(atmo)),
                         )
                         .child(
                             div()
@@ -232,7 +226,7 @@ where
                                         .gap(px(8.))
                                         .child(
                                             div()
-                                                .text_size(px(19.))
+                                                .text_size(px(18.))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(palette.fg)
                                                 .child(mode_display_name(active_mode)),
@@ -268,44 +262,48 @@ where
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(if skin == UiSkin::MechaHud { 6. } else { 10. }))
-                        .bg(palette.surface.opacity(0.85))
-                        .border_1()
-                        .border_color(palette.border)
+                        .gap(px(10.))
+                        .flex_wrap()
                         .child(
-                            Icon::new(IconName::Monitor)
-                                .size(px(14.))
-                                .text_color(palette.fg_muted),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.fg_subtle)
+                                        .child("快捷方案"),
+                                )
+                                .child(profile_pills),
                         )
-                        .child(hz_pills),
+                        .child(boost_btn),
                 ),
         )
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
                 .gap(px(12.))
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(palette.border.opacity(0.65))
                 .flex_wrap()
-                .child(mode_pills)
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(palette.fg_subtle)
-                                .child("快捷方案"),
-                        )
-                        .child(profile_pills),
+                        .flex_1()
+                        .min_w(px(340.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                        .bg(palette.surface_elevated)
+                        .child(hero_mode_slider),
+                )
+                .child(
+                    div()
+                        .w(px(320.))
+                        .flex_shrink_0()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                        .bg(palette.surface_elevated)
+                        .child(hero_hz_slider),
                 ),
         );
 
@@ -624,6 +622,7 @@ where
 }
 
 struct CoreMetricSpec<'a> {
+    #[allow(dead_code)]
     hud_code: &'static str,
     label: &'a str,
     icon: IconName,
@@ -638,67 +637,19 @@ struct CoreMetricSpec<'a> {
 }
 
 fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyElement {
-    let skin = palette.skin;
     let radius = px(palette.card_radius);
     let mut card = div()
-        .relative()
         .flex()
         .flex_col()
         .gap(px(10.))
         .p(px(15.))
         .rounded(radius)
-        .bg(match skin {
-            UiSkin::CyberGlass => linear_gradient(
-                140.0,
-                linear_color_stop(spec.primary.opacity(if palette.is_dark { 0.14 } else { 0.08 }), 0.0),
-                linear_color_stop(palette.card_bottom, 0.78),
-            )
-            .into(),
-            _ => palette.card_gradient(),
-        })
+        .bg(palette.card)
         .border_1()
-        .border_color(match skin {
-            UiSkin::CyberGlass => spec.primary.opacity(0.38),
-            UiSkin::MechaHud => palette.border,
-            UiSkin::IceBlade => palette.border,
-        })
-        .min_w_0()
-        .overflow_hidden();
-
-    if skin == UiSkin::CyberGlass {
-        card = card.shadow(vec![palette.glow_shadow(
-            spec.primary.opacity(if palette.is_dark { 0.18 } else { 0.08 }),
-            18.0,
-        )]);
-    }
-
-    // 顶部光带（缩进至圆角切点内侧，防止两角凸出）
-    let bar_inset = px(palette.card_radius.max(6.0));
-    card = card.child(
-        div()
-            .absolute()
-            .top_0()
-            .left(bar_inset)
-            .right(bar_inset)
-            .h(px(2.))
-            .rounded_b(px(2.))
-            .bg(linear_gradient(
-                90.0,
-                linear_color_stop(spec.primary, 0.0),
-                linear_color_stop(spec.secondary.opacity(0.55), 1.0),
-            )),
-    );
-
-    if skin == UiSkin::MechaHud {
-        card = card.children(hud_corner_brackets(spec.primary));
-    }
+        .border_color(palette.border)
+        .min_w_0();
 
     // 卡片头部
-    let title_text = if skin == UiSkin::MechaHud {
-        spec.hud_code.to_string()
-    } else {
-        spec.label.to_string()
-    };
     card = card.child(
         div()
             .flex()
@@ -714,8 +665,8 @@ fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyEl
                     .child(
                         div()
                             .size(px(26.))
-                            .rounded(px(if skin == UiSkin::MechaHud { 4. } else { 7. }))
-                            .bg(spec.primary.opacity(0.16))
+                            .rounded(px((palette.card_radius - 3.0).max(4.0)))
+                            .bg(spec.primary.opacity(0.14))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -724,20 +675,11 @@ fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyEl
                     )
                     .child(
                         div()
-                            .font_family(if skin == UiSkin::MechaHud {
-                                MONO_FONT_FAMILY
-                            } else {
-                                crate::theme::UI_FONT_FAMILY
-                            })
-                            .text_size(px(if skin == UiSkin::MechaHud { 11.5 } else { 13. }))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if skin == UiSkin::MechaHud {
-                                spec.primary
-                            } else {
-                                palette.fg
-                            })
+                            .text_color(palette.fg)
                             .truncate()
-                            .child(title_text),
+                            .child(spec.label.to_string()),
                     ),
             )
             .children(spec.badge),
@@ -773,94 +715,24 @@ fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyEl
         kv
     };
 
-    match skin {
-        UiSkin::IceBlade => {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(radial_gauge(
-                        spec.ratio,
-                        spec.primary,
-                        spec.secondary,
-                        palette.border.opacity(0.65),
-                        spec.hero,
-                        spec.unit,
-                        98.0,
-                        palette.fg,
-                        palette.fg_muted,
-                    ))
-                    .child(kv_list),
-            );
-        }
-        UiSkin::CyberGlass => {
-            card = card
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_size(px(34.))
-                                .line_height(px(38.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(spec.primary)
-                                .child(spec.hero),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette.fg_muted)
-                                .child(spec.unit),
-                        ),
-                )
-                .child(kv_list);
-        }
-        UiSkin::MechaHud => {
-            card = card
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(px(5.))
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT_FAMILY)
-                                        .text_size(px(28.))
-                                        .line_height(px(32.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(palette.fg)
-                                        .child(spec.hero),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_family(MONO_FONT_FAMILY)
-                                        .text_color(palette.fg_subtle)
-                                        .child(spec.unit),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_color(palette.fg_subtle)
-                                .child(format!("{:.0}%", spec.ratio * 100.0)),
-                        ),
-                )
-                .child(led_meter(spec.ratio, 18, palette, 9.0))
-                .child(kv_list);
-        }
-    }
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(radial_gauge(
+                spec.ratio,
+                spec.primary,
+                spec.secondary,
+                palette.surface_elevated,
+                spec.hero,
+                spec.unit,
+                96.0,
+                palette.fg,
+                palette.fg_muted,
+            ))
+            .child(kv_list),
+    );
 
     card = card.child(sparkline_styled(
         spec.history,
@@ -868,9 +740,9 @@ fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyEl
         spec.secondary,
         None,
         None,
-        true,
+        palette.glow_factor > 0.0,
         40.0,
-        palette.border.opacity(0.45),
+        palette.border,
     ));
 
     card.into_any_element()
@@ -887,44 +759,19 @@ fn render_secondary_bar_card<'a>(
     badge: Option<AnyElement>,
     rows: Vec<(&'a str, String)>,
     ratio: f32,
-    is_battery: bool,
+    _is_battery: bool,
     palette: &Palette,
 ) -> AnyElement {
-    let skin = palette.skin;
-    let mut card = div()
-        .relative()
+    let card = div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .p(px(16.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
-        .border_color(if skin == UiSkin::CyberGlass {
-            primary.opacity(0.32)
-        } else {
-            palette.border
-        })
-        .min_w_0()
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(palette.card_radius.max(6.0)))
-                .right(px(palette.card_radius.max(6.0)))
-                .h(px(2.))
-                .rounded_b(px(2.))
-                .bg(linear_gradient(
-                    90.0,
-                    linear_color_stop(primary, 0.0),
-                    linear_color_stop(secondary.opacity(0.5), 1.0),
-                )),
-        );
-
-    if skin == UiSkin::MechaHud {
-        card = card.children(hud_corner_brackets(primary));
-    }
+        .border_color(palette.border)
+        .min_w_0();
 
     let mut kv = div().flex().flex_col().gap(px(5.));
     for (k, v) in rows {
@@ -948,32 +795,25 @@ fn render_secondary_bar_card<'a>(
         );
     }
 
-    let bar = if skin == UiSkin::MechaHud {
-        if is_battery {
-            led_meter_battery(ratio, 20, palette, 9.0)
-        } else {
-            led_meter(ratio, 20, palette, 9.0)
-        }
-    } else {
-        div()
-            .w_full()
-            .h(px(8.))
-            .rounded(px(999.))
-            .bg(palette.card_hover)
-            .overflow_hidden()
-            .child(
-                div()
-                    .h_full()
-                    .w(gpui::relative(ratio.clamp(0.0, 1.0)))
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(primary, 0.0),
-                        linear_color_stop(secondary, 1.0),
-                    ))
-                    .shadow(vec![palette.glow_shadow(primary.opacity(0.45), 10.0)]),
-            )
-            .into_any_element()
-    };
+    let mut fill = div()
+        .h_full()
+        .w(gpui::relative(ratio.clamp(0.0, 1.0)))
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(primary, 0.0),
+            linear_color_stop(secondary, 1.0),
+        ));
+    if palette.glow_factor > 0.0 {
+        fill = fill.shadow(vec![palette.glow_shadow(primary.opacity(0.4), 10.0)]);
+    }
+
+    let bar = div()
+        .w_full()
+        .h(px(7.))
+        .rounded(px(999.))
+        .bg(palette.surface_elevated)
+        .overflow_hidden()
+        .child(fill);
 
     card.child(
         div()
@@ -988,8 +828,8 @@ fn render_secondary_bar_card<'a>(
                     .child(
                         div()
                             .size(px(28.))
-                            .rounded(px(if skin == UiSkin::MechaHud { 4. } else { 8. }))
-                            .bg(primary.opacity(0.16))
+                            .rounded(px((palette.card_radius - 2.0).max(4.0)))
+                            .bg(primary.opacity(0.14))
                             .flex()
                             .items_center()
                             .justify_center()

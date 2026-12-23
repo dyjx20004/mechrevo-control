@@ -1,10 +1,12 @@
 pub mod banner;
 pub mod fan_curve_canvas;
 pub mod kpi_card;
+#[allow(dead_code)]
 pub mod led_meter;
 pub mod osd;
 pub mod radial_gauge;
 pub mod sparkline;
+pub mod stepped_slider;
 pub mod toast;
 pub mod write_lock_dialog;
 

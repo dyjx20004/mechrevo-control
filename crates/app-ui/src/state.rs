@@ -17,7 +17,7 @@ use crate::color_profile::ColorProfileState;
 use crate::components::osd::OsdState;
 use crate::display::DisplayRefreshState;
 use crate::profiles::UserProfile;
-use crate::theme::{UiSkin, UiThemeMode};
+use crate::theme::{UiAccent, UiGlowLevel, UiRadius, UiSkin, UiSurfaceTheme, UiThemeMode};
 
 pub const HISTORY_CAPACITY: usize = 60;
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
@@ -248,7 +248,13 @@ impl FanDraftState {
 /// 应用全局状态模型（仅在 GPUI 主线程读写）。
 pub struct AppStore {
     pub active_tab: NavTab,
+    pub surface_theme: UiSurfaceTheme,
+    pub accent: UiAccent,
+    pub radius: UiRadius,
+    pub glow: UiGlowLevel,
+    #[allow(dead_code)]
     pub skin: UiSkin,
+    #[allow(dead_code)]
     pub theme_mode: UiThemeMode,
     pub minimize_to_tray: bool,
     pub window_hidden: bool,
@@ -319,6 +325,14 @@ impl AppStore {
     ) -> Self {
         Self {
             active_tab,
+            surface_theme: if theme_mode.is_dark() {
+                UiSurfaceTheme::Obsidian
+            } else {
+                UiSurfaceTheme::CrystalLight
+            },
+            accent: UiAccent::Cobalt,
+            radius: UiRadius::Standard,
+            glow: UiGlowLevel::Subtle,
             skin: UiSkin::IceBlade,
             theme_mode,
             minimize_to_tray,

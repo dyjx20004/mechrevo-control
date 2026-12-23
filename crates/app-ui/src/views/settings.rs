@@ -1,22 +1,22 @@
 //! 系统与设置视图：设备硬件概览、应用与安全设置、以及默认收起的高级诊断与审计面板。
 
-use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
-    linear_color_stop, linear_gradient, px,
-};
+use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::{AuditStatus, HotkeyStatus};
 
+use crate::components::stepped_slider::{StepOption, SteppedSliderProps, render_stepped_slider};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, AuditFilter, format_hotkey_event};
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin, UiThemeMode};
+use crate::theme::{MONO_FONT_FAMILY, Palette, UiAccent, UiGlowLevel, UiRadius, UiSurfaceTheme};
 
 pub enum SettingsAction {
-    SetSkin(UiSkin),
-    SetTheme(UiThemeMode),
+    SetSurface(UiSurfaceTheme),
+    SetAccent(UiAccent),
+    SetRadius(UiRadius),
+    SetGlow(UiGlowLevel),
     ToggleAutostart(bool),
     ToggleMinimizeToTray(bool),
     ToggleQuickUnlock(bool),
@@ -142,10 +142,12 @@ where
         );
 
     // ------------------------------------------------------------------
-    // 2. 应用与安全设置卡
+    // 2. 应用与安全设置卡（4 条 Obsidian Prism 光学分段刻度滑块）
     // ------------------------------------------------------------------
-    let theme_dark_cb = on_action.clone();
-    let theme_light_cb = on_action.clone();
+    let surface_cb = on_action.clone();
+    let accent_cb = on_action.clone();
+    let radius_cb = on_action.clone();
+    let glow_cb = on_action.clone();
     let auto_cb = on_action.clone();
     let tray_cb = on_action.clone();
     let quick_cb = on_action.clone();
@@ -154,78 +156,104 @@ where
     let sc_rw_cb = on_action.clone();
     let open_wl_cb = on_action.clone();
 
-    // 3 列界面皮肤预览卡
-    let mut skin_row = div().flex().gap(px(12.)).w_full();
-    for skin_opt in UiSkin::ALL {
-        let active = store.skin == skin_opt;
-        let preview_pal = Palette::for_skin(skin_opt, store.theme_mode);
-        let cb = on_action.clone();
-        let mut sc = div()
-            .id(("skin-card", skin_opt as usize))
-            .flex_1()
-            .min_w_0()
-            .p(px(12.))
-            .rounded(px(preview_pal.card_radius))
-            .bg(preview_pal.card_gradient())
-            .border_1()
-            .border_color(if active {
-                preview_pal.accent
-            } else {
-                palette.border
-            })
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                cb(SettingsAction::SetSkin(skin_opt), cx);
-            })
-            .child(
-                div()
-                    .w_full()
-                    .h(px(16.))
-                    .rounded(px(if skin_opt == UiSkin::MechaHud { 3. } else { 999. }))
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(preview_pal.accent, 0.0),
-                        linear_color_stop(preview_pal.accent_secondary, 1.0),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.fg)
-                            .child(skin_opt.label()),
-                    )
-                    .children(if active {
-                        Some(protocol_badge("当前", BadgeTone::Accent, palette))
-                    } else {
-                        None
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(palette.fg_muted)
-                    .child(skin_opt.subtitle()),
-            );
-        if active {
-            sc = sc.shadow(vec![palette.glow_shadow(preview_pal.accent.opacity(0.28), 14.0)]);
-        }
-        skin_row = skin_row.child(sc);
-    }
+    let surface_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "opt-surface",
+            title: Some("基础表面"),
+            badge_text: Some(store.surface_theme.label().to_string()),
+            options: UiSurfaceTheme::ALL
+                .iter()
+                .map(|s| StepOption::simple(s.short_label()).with_sublabel(s.description()))
+                .collect(),
+            selected_index: store.surface_theme.index(),
+            disabled: false,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| surface_cb(SettingsAction::SetSurface(UiSurfaceTheme::from_index(idx)), cx),
+    );
+
+    let accent_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "opt-accent",
+            title: Some("工业强调色"),
+            badge_text: Some(store.accent.label().to_string()),
+            options: UiAccent::ALL
+                .iter()
+                .map(|a| StepOption::simple(a.label()).with_accent(a.color(palette.is_dark)))
+                .collect(),
+            selected_index: store.accent.index(),
+            disabled: false,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| accent_cb(SettingsAction::SetAccent(UiAccent::from_index(idx)), cx),
+    );
+
+    let radius_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "opt-radius",
+            title: Some("全局圆角"),
+            badge_text: Some(store.radius.label().to_string()),
+            options: UiRadius::ALL
+                .iter()
+                .map(|r| StepOption::simple(r.label()))
+                .collect(),
+            selected_index: store.radius.index(),
+            disabled: false,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| radius_cb(SettingsAction::SetRadius(UiRadius::from_index(idx)), cx),
+    );
+
+    let glow_slider = render_stepped_slider(
+        SteppedSliderProps {
+            id_prefix: "opt-glow",
+            title: Some("环境光浓度"),
+            badge_text: Some(store.glow.label().to_string()),
+            options: UiGlowLevel::ALL
+                .iter()
+                .map(|g| StepOption::simple(g.label()))
+                .collect(),
+            selected_index: store.glow.index(),
+            disabled: false,
+            compact: false,
+        },
+        palette,
+        move |idx, cx| glow_cb(SettingsAction::SetGlow(UiGlowLevel::from_index(idx)), cx),
+    );
+
+    let optical_panel = div()
+        .w_full()
+        .p(px(16.))
+        .rounded(px((palette.card_radius - 2.0).max(4.0)))
+        .bg(palette.surface_elevated)
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .gap(px(20.))
+                .flex_wrap()
+                .child(div().flex_1().min_w(px(300.)).child(surface_slider))
+                .child(div().flex_1().min_w(px(300.)).child(accent_slider)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(20.))
+                .flex_wrap()
+                .child(div().flex_1().min_w(px(300.)).child(radius_slider))
+                .child(div().flex_1().min_w(px(300.)).child(glow_slider)),
+        );
 
     let prefs_card = div()
         .w_full()
         .p(px(20.))
         .rounded(px(palette.card_radius))
-        .bg(palette.card_gradient())
+        .bg(palette.card)
         .border_1()
         .border_color(palette.border)
         .flex()
@@ -269,63 +297,7 @@ where
                         .on_click(move |_, _, cx| open_wl_cb(SettingsAction::OpenWriteLock, cx)),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.fg)
-                        .child("外观主题"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            if store.theme_mode.is_dark() {
-                                Button::new("set-theme-dark").primary()
-                            } else {
-                                Button::new("set-theme-dark").secondary()
-                            }
-                            .xsmall()
-                            .icon(IconName::Moon)
-                            .label("深色")
-                            .on_click(move |_, _, cx| {
-                                theme_dark_cb(SettingsAction::SetTheme(UiThemeMode::Dark), cx)
-                            }),
-                        )
-                        .child(
-                            if !store.theme_mode.is_dark() {
-                                Button::new("set-theme-light").primary()
-                            } else {
-                                Button::new("set-theme-light").secondary()
-                            }
-                            .xsmall()
-                            .icon(IconName::Sun)
-                            .label("浅色")
-                            .on_click(move |_, _, cx| {
-                                theme_light_cb(SettingsAction::SetTheme(UiThemeMode::Light), cx)
-                            }),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.fg)
-                        .child("界面皮肤风格"),
-                )
-                .child(skin_row),
-        )
+        .child(optical_panel)
         .child(
             Switch::new("set-autostart")
                 .checked(store.autostart_enabled)

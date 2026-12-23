@@ -234,7 +234,6 @@ fn handle_cmd(
                 result,
             });
             send_health(event_tx, telemetry, guard);
-            send_state(event_tx, telemetry, guard);
             send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
         }
         WorkerCmd::SetMode { mode, pls } => {
@@ -256,7 +255,6 @@ fn handle_cmd(
                 action: "fan_boost",
                 result,
             });
-            send_state(event_tx, telemetry, guard);
             send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
         }
         WorkerCmd::SetFanCurve { cpu, gpu, enable } => {
@@ -289,7 +287,6 @@ fn handle_cmd(
                 action: "battery_mode",
                 result,
             });
-            send_state(event_tx, telemetry, guard);
             send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
         }
         WorkerCmd::SetKeyboardBasic {
@@ -303,7 +300,6 @@ fn handle_cmd(
                 action: "keyboard_basic",
                 result,
             });
-            send_state(event_tx, telemetry, guard);
             send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
         }
         WorkerCmd::AuditReload(limit) => {
