@@ -16,8 +16,8 @@ use crate::registers::{
     ADDR_PROJECT_ID, ADDR_RGB_B, ADDR_RGB_G, ADDR_RGB_R, ADDR_SINGLEKBL_ENABLE, ADDR_SUPPORT_BYTE6,
     ADDR_TRIGGER_BYTE, DRIVER_PATH, DualFanTable, EC_MIN_INTERVAL, FAN_TABLE_MAGIC1,
     FAN_TABLE_MAGIC2, FAN_TABLE_SLOTS, FAN_UNUSED_TEMP, IOCTL_EC_READ, IOCTL_EC_WRITE,
-    PROJECT_ID_GM5HG0A, PresetMode, RAMFAN1P5_SUPPORT_MASK, default_fan_table, duty_percent_to_raw,
-    is_writable_register,
+    KEYBOARD_VALID_FLAG_MASK, PROJECT_ID_GM5HG0A, PresetMode, RAMFAN1P5_SUPPORT_MASK,
+    default_fan_table, duty_percent_to_raw, is_writable_register,
 };
 
 /// 进程内所有 EC 总线实例共享同一把全局串行锁与末次 IO 时间戳。
@@ -543,6 +543,11 @@ impl EcBus for MockEcBus {
             let mut st = self.state.lock();
             st.registers.insert(addr, value);
             st.write_log.push((addr, value));
+
+            // 模拟实机 EC：消费 0x078C 的 Bit4 提交位并自动清零，保留其余位。
+            if addr == ADDR_SINGLEKBL_ENABLE && (value & KEYBOARD_VALID_FLAG_MASK) != 0 {
+                st.registers.insert(addr, value & !KEYBOARD_VALID_FLAG_MASK);
+            }
 
             if addr == ADDR_FAN_TABLE_CTRL && matches!(value, 1..=3) {
                 st.reset_mode = Some(value);

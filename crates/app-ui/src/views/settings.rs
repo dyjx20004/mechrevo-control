@@ -125,10 +125,11 @@ where
         .child(
             div()
                 .flex()
-                .gap(px(20.))
+                .gap(px(16.))
                 .child(
                     div()
-                        .flex_1()
+                        .w(px(495.))
+                        .flex_shrink_0()
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -328,7 +329,7 @@ where
         .child(
             Switch::new("set-autostart")
                 .checked(store.autostart_enabled)
-                .label("开机静默自启（以 --minimized 硬只读模式驻留托盘）")
+                .label("开机静默自启（以 --minimized 默认只读锁定模式驻留托盘）")
                 .on_change(move |checked, _, cx| {
                     auto_cb(SettingsAction::ToggleAutostart(*checked), cx);
                 }),
@@ -344,7 +345,7 @@ where
         .child(
             Switch::new("set-quick-unlock")
                 .checked(store.quick_unlock_mode)
-                .label("快捷写入解锁模式（以 --allow-write 启动时一键确认，免手输口令）")
+                .label("快捷写入解锁模式（弹窗内一键确认解锁，免手输口令）")
                 .on_change(move |checked, _, cx| {
                     quick_cb(SettingsAction::ToggleQuickUnlock(*checked), cx);
                 }),
@@ -627,7 +628,8 @@ where
         .child(matrix_row("SBS 电池温度 0x04A2/04A3 与循环 0x04A6/04A7", "VERIFIED", BadgeTone::Success, "16 位小端 0.1K 实机核实", palette))
         .child(matrix_row("风扇表迟滞物理升降温方向", "INFERRED", BadgeTone::Warning, "静态反编译确认", palette))
         .child(matrix_row("EC 温度候选 0x043E / 0x044F", "UNVERIFIED", BadgeTone::Danger, "仅作只读对照候选", palette))
-        .child(matrix_row("单区键盘 0x078C / 0x0767 / 0x0769..6B", "UNVERIFIED", BadgeTone::Danger, "永久拦截写入等待单步实测", palette))
+        .child(matrix_row("单区键盘开关与亮度 0x078C", "VERIFIED", BadgeTone::Success, "Bit1 开关已实测；Bit4 自动清零", palette))
+        .child(matrix_row("单区键盘 RGB 0x0767 / 0x0769..6B", "UNVERIFIED", BadgeTone::Danger, "实测未变色，继续拦截写入", palette))
         .child(matrix_row("旧版模式索引 0x07AB", "UNVERIFIED", BadgeTone::Danger, "Guard 永久拒绝写入", palette));
 
     let filtered = store.filtered_audit();
@@ -810,6 +812,7 @@ fn kv_line_wrap(k: &'static str, v: String, palette: &Palette) -> AnyElement {
                 .min_w_0()
                 .text_right()
                 .font_family(MONO_FONT_FAMILY)
+                .text_size(px(12.))
                 .text_color(palette.fg)
                 .child(v),
         )

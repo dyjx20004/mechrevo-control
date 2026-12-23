@@ -23,7 +23,7 @@ where
         .absolute()
         .top(px(68.))
         .right(px(20.))
-        .w(px(340.))
+        .w(px(360.))
         .flex()
         .flex_col()
         .gap(px(8.));
@@ -39,8 +39,9 @@ where
         let dismiss = on_dismiss.clone();
         stack = stack.child(
             div()
+                .w_full()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
                 .gap(px(10.))
                 .px(px(12.))
@@ -53,11 +54,13 @@ where
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .flex_1()
+                        .items_start()
                         .gap(px(8.))
                         .min_w_0()
                         .child(
                             div()
+                                .mt(px(5.))
                                 .size(px(8.))
                                 .rounded(px(999.))
                                 .bg(color)
@@ -65,7 +68,10 @@ where
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(px(12.5))
+                                .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.fg)
                                 .child(item.message.clone()),
@@ -75,6 +81,7 @@ where
                     Button::new(("toast-close", id as usize))
                         .ghost()
                         .xsmall()
+                        .flex_shrink_0()
                         .icon(IconName::Close)
                         .on_click(move |_, _, cx| dismiss(id, cx)),
                 ),

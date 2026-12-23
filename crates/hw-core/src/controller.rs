@@ -15,9 +15,10 @@ use crate::registers::{
     ADDR_PL4, ADDR_RGB_B, ADDR_RGB_G, ADDR_RGB_R, ADDR_SINGLEKBL_ENABLE, ADDR_TRIGGER_BYTE,
     BATTERY_MODE_MASK, BatteryMode, CUSTOM_MODE_FLAG_MASK, DualFanTable, FAN_BOOST_MASK,
     FAN_TABLE_MAGIC1, FAN_TABLE_MAGIC2, FAN_TABLE_POLL_ATTEMPTS, FAN_TABLE_POLL_INTERVAL, FanPoint,
-    KEYBOARD_TRIGGER_RGB_MASK, PerfMode, PowerLimits, PresetMode, RAMFAN1P5_ENABLE_MASK, RgbColor,
-    build_singlezone_enable, decode_fan_curve_from_ec, fan_curve_to_ec_plan, mode_to_0751_base,
-    rgb_to_singlezone_levels,
+    KEYBOARD_BRIGHTNESS_MASK, KEYBOARD_BRIGHTNESS_SHIFT, KEYBOARD_POWER_DISABLE_MASK,
+    KEYBOARD_TRIGGER_RGB_MASK, KEYBOARD_VALID_FLAG_MASK, PerfMode, PowerLimits, PresetMode,
+    RAMFAN1P5_ENABLE_MASK, RgbColor, build_singlezone_enable, decode_fan_curve_from_ec,
+    fan_curve_to_ec_plan, mode_to_0751_base, rgb_to_singlezone_levels,
 };
 use crate::telemetry::decode_mode;
 
@@ -316,7 +317,55 @@ impl HardwareController {
         })
     }
 
-    /// 单区键盘背光写入：当前 `0x078C` 在 `UNVERIFIED` 列表，必被护栏拦截返回 `UnverifiedProtocol` / `ReadOnlyLocked`。
+    /// 分项开放的单区键盘基础控制：仅读写 `0x078C`（Bit1 开关 + Bits7:5 亮度档位，忽略 EC 自动清零的 Bit4）。
+    pub fn set_keyboard_basic(&self, enabled: bool, brightness: u8) -> CoreResult<KeyboardResult> {
+        if brightness > 4 {
+            return Err(GuardError::new(
+                ErrorCode::InvalidArgument,
+                "brightness 必须是 0..=4 的整数",
+                400,
+            ));
+        }
+        let _tx = self.tx_lock.lock();
+        let raw = self.bus.read_byte(ADDR_SINGLEKBL_ENABLE)?;
+        let cur_brightness = (raw & KEYBOARD_BRIGHTNESS_MASK) >> KEYBOARD_BRIGHTNESS_SHIFT;
+        let target = if cur_brightness == brightness {
+            // 仅改开关且档位未变：纯读改写 Bit1（保留 Bits7:5、Bits3:2、Bit0）。
+            if enabled {
+                raw & !KEYBOARD_POWER_DISABLE_MASK
+            } else {
+                raw | KEYBOARD_POWER_DISABLE_MASK
+            }
+        } else {
+            // 调整亮度档位：按原厂规则置 Bit4=1 触发 EC 生效并保留低位。
+            build_singlezone_enable(raw, enabled, brightness)?
+        };
+
+        // 实机 EC 消费后会立即自动清零 Bit4，故关闭精确回读并改用忽略 Bit4 的掩码校验。
+        self.guard
+            .write_byte(ADDR_SINGLEKBL_ENABLE, target, "set_keyboard_basic", false)?;
+        let actual = self.bus.read_byte(ADDR_SINGLEKBL_ENABLE)?;
+        let verify_mask = !KEYBOARD_VALID_FLAG_MASK;
+        if (actual & verify_mask) != (target & verify_mask) {
+            return Err(GuardError::new(
+                ErrorCode::ReadbackMismatch,
+                format!(
+                    "0x078C 回读不一致（忽略 Bit4 自动清零）: 写入 0x{target:02X}，回读 0x{actual:02X}"
+                ),
+                500,
+            )
+            .with_action("set_keyboard_basic"));
+        }
+
+        Ok(KeyboardResult {
+            enabled,
+            brightness,
+            register_0x078c: actual,
+            rgb_levels: RgbColor { r: 0, g: 0, b: 0 },
+        })
+    }
+
+    /// 单区键盘完整背光写入（含 RGB）：当前 `0x0767` 与 `0x0769..=0x076B` 仍在 `UNVERIFIED` 列表，必被护栏拦截。
     pub fn set_keyboard_backlight(
         &self,
         enabled: bool,
@@ -332,6 +381,9 @@ impl HardwareController {
         }
         let levels = rgb_to_singlezone_levels(rgb);
         let _tx = self.tx_lock.lock();
+        // 原子保护：RGB 通道未验证，先经 guard 校验并记录 Denied 审计，避免先写 0x078C 再半途失败。
+        self.guard
+            .write_byte(ADDR_RGB_R, levels.0, "set_keyboard_backlight", true)?;
         let raw = self.guard.safe_read(ADDR_SINGLEKBL_ENABLE).unwrap_or(0);
         let target = build_singlezone_enable(raw, enabled, brightness)?;
         self.guard

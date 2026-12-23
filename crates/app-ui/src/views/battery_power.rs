@@ -9,7 +9,7 @@ use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::registers::BatteryMode;
 
-use crate::components::led_meter::led_meter;
+use crate::components::led_meter::led_meter_battery;
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
 use crate::theme::{MONO_FONT_FAMILY, Palette, UiSkin};
@@ -131,7 +131,7 @@ where
                         ),
                 )
                 .child(if palette.skin == UiSkin::MechaHud {
-                    led_meter(f32::from(pct_num) / 100.0, 16, palette, 10.0)
+                    led_meter_battery(f32::from(pct_num) / 100.0, 16, palette, 10.0)
                 } else {
                     div()
                         .w_full()

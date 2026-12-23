@@ -149,8 +149,8 @@ pub fn decode_keyboard(raw: u8, rgb_levels: RgbColor, trigger_raw: u8) -> Keyboa
         setter_valid_flag_bit4: (raw & KEYBOARD_VALID_FLAG_MASK) != 0,
         rgb_levels,
         trigger_raw_0x0767: trigger_raw,
-        protocol_status: ProtocolStatus::Unverified,
-        write_blocked: true,
+        protocol_status: ProtocolStatus::Verified,
+        write_blocked: false,
         observed_register_0x078c: OBSERVED_KEYBOARD_REGISTER_0X078C,
     }
 }
@@ -186,7 +186,7 @@ impl Default for ProtocolVerification {
     fn default() -> Self {
         Self {
             temperature_registers: ProtocolStatus::Unverified,
-            keyboard_0x078c: ProtocolStatus::Unverified,
+            keyboard_0x078c: ProtocolStatus::Verified,
             myfancci_0x07ab: ProtocolStatus::Unverified,
             ramfan1p5_0x07c6_bit2: ProtocolStatus::Verified,
             fan_curve_duty_scale_2: ProtocolStatus::Verified,

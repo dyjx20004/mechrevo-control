@@ -14,8 +14,8 @@ pub mod sys;
 pub mod telemetry;
 
 pub use controller::{
-    BatteryModeResult, FanBoostResult, FanCurveResult, HardwareController, ModeResult,
-    ResetCurveResult,
+    BatteryModeResult, FanBoostResult, FanCurveResult, HardwareController, KeyboardResult,
+    ModeResult, ResetCurveResult,
 };
 pub use ec_bus::{AcpiEcBus, EcBus, MockEcBus};
 pub use error::{CoreResult, EcBusError, ErrorCode, GuardError};

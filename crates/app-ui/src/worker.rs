@@ -12,8 +12,9 @@ use hw_core::hotkey::HotkeyMessage;
 use hw_core::registers::{BatteryMode, FanCurve, PerfMode, PowerLimits, PresetMode};
 use hw_core::{
     AuditEntry, BatteryModeResult, CoreResult, DeviceState, FanBoostResult, FanCurveResult,
-    HardwareController, HealthSnapshot, HotkeyEvent, HotkeyListener, HotkeyStatus, ModeResult,
-    ResetCurveResult, SafetyGuard, SystemHardwareInfo, TelemetryService, TelemetrySnapshot,
+    HardwareController, HealthSnapshot, HotkeyEvent, HotkeyListener, HotkeyStatus, KeyboardResult,
+    ModeResult, ResetCurveResult, SafetyGuard, SystemHardwareInfo, TelemetryService,
+    TelemetrySnapshot,
 };
 
 pub const POLL_FOREGROUND: Duration = Duration::from_millis(1500);
@@ -43,6 +44,10 @@ pub enum WorkerCmd {
     },
     ResetFanCurve(PresetMode),
     SetBatteryMode(BatteryMode),
+    SetKeyboardBasic {
+        enabled: bool,
+        brightness: u8,
+    },
     AuditReload(usize),
     Shutdown,
 }
@@ -55,6 +60,7 @@ pub enum CommandOutcome {
     FanCurveSaved(FanCurveResult),
     FanCurveReset(ResetCurveResult),
     BatteryModeChanged(BatteryModeResult),
+    KeyboardChanged(KeyboardResult),
 }
 
 #[derive(Debug)]
@@ -281,6 +287,20 @@ fn handle_cmd(
                 .map(CommandOutcome::BatteryModeChanged);
             let _ = event_tx.send(WorkerEvent::CommandFinished {
                 action: "battery_mode",
+                result,
+            });
+            send_state(event_tx, telemetry, guard);
+            send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
+        }
+        WorkerCmd::SetKeyboardBasic {
+            enabled,
+            brightness,
+        } => {
+            let result = controller
+                .set_keyboard_basic(enabled, brightness)
+                .map(CommandOutcome::KeyboardChanged);
+            let _ = event_tx.send(WorkerEvent::CommandFinished {
+                action: "keyboard_basic",
                 result,
             });
             send_state(event_tx, telemetry, guard);

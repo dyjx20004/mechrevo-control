@@ -6,8 +6,29 @@ use crate::theme::Palette;
 
 /// 分段式彩色 LED 电平格（前 55% 战术青 → 55%–80% 琥珀 → 80%–100% 警示红）。
 pub fn led_meter(ratio: f32, segments: usize, palette: &Palette, height_px: f32) -> AnyElement {
+    led_meter_inner(ratio, segments, palette, height_px, false)
+}
+
+/// 电池专属分段式 LED 电平格（低电 ≤20% 警示红、中低电 20%–50% 琥珀、高电 >50% 绿→青）。
+pub fn led_meter_battery(
+    ratio: f32,
+    segments: usize,
+    palette: &Palette,
+    height_px: f32,
+) -> AnyElement {
+    led_meter_inner(ratio, segments, palette, height_px, true)
+}
+
+fn led_meter_inner(
+    ratio: f32,
+    segments: usize,
+    palette: &Palette,
+    height_px: f32,
+    battery_palette: bool,
+) -> AnyElement {
     let seg_count = segments.max(6);
-    let lit = (ratio.clamp(0.0, 1.0) * seg_count as f32).round() as usize;
+    let clamped = ratio.clamp(0.0, 1.0);
+    let lit = (clamped * seg_count as f32).round() as usize;
 
     let mut row = div()
         .w_full()
@@ -18,7 +39,17 @@ pub fn led_meter(ratio: f32, segments: usize, palette: &Palette, height_px: f32)
 
     for i in 0..seg_count {
         let pos = (i + 1) as f32 / seg_count as f32;
-        let seg_color = if pos <= 0.55 {
+        let seg_color = if battery_palette {
+            if clamped <= 0.20 {
+                palette.danger
+            } else if clamped <= 0.50 {
+                palette.warning
+            } else if pos <= 0.65 {
+                palette.success
+            } else {
+                palette.accent
+            }
+        } else if pos <= 0.55 {
             palette.accent
         } else if pos <= 0.80 {
             palette.warning

@@ -578,8 +578,8 @@ mod tests {
                 setter_valid_flag_bit4: false,
                 rgb_levels: RgbColor { r: 0, g: 0, b: 0 },
                 trigger_raw_0x0767: 0,
-                protocol_status: ProtocolStatus::Unverified,
-                write_blocked: true,
+                protocol_status: ProtocolStatus::Verified,
+                write_blocked: false,
                 observed_register_0x078c: 0x62,
             },
             ramfan1p5: RamFan1p5State {

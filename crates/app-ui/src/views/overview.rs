@@ -9,7 +9,7 @@ use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits};
 
-use crate::components::led_meter::{hud_corner_brackets, led_meter};
+use crate::components::led_meter::{hud_corner_brackets, led_meter, led_meter_battery};
 use crate::components::radial_gauge::radial_gauge;
 use crate::components::sparkline::sparkline_styled;
 use crate::components::{BadgeTone, protocol_badge};
@@ -179,9 +179,10 @@ where
             div()
                 .absolute()
                 .top_0()
-                .left_0()
-                .right_0()
+                .left(radius)
+                .right(radius)
                 .h(px(2.5))
+                .rounded_b(px(2.))
                 .bg(linear_gradient(
                     90.0,
                     linear_color_stop(atmo, 0.0),
@@ -552,6 +553,7 @@ where
             ("充放电功率", bat_rate),
         ],
         f32::from(bat_pct_num) / 100.0,
+        true,
         palette,
     );
 
@@ -594,6 +596,7 @@ where
         Some(protocol_badge("DDR5", BadgeTone::Warning, palette)),
         mem_rows,
         mem_pct_val.map(|p| p as f32 / 100.0).unwrap_or(0.0),
+        false,
         palette,
     );
 
@@ -669,14 +672,16 @@ fn render_core_metric_card(spec: CoreMetricSpec<'_>, palette: &Palette) -> AnyEl
         )]);
     }
 
-    // 顶部光带
+    // 顶部光带（缩进至圆角切点内侧，防止两角凸出）
+    let bar_inset = px(palette.card_radius.max(6.0));
     card = card.child(
         div()
             .absolute()
             .top_0()
-            .left_0()
-            .right_0()
+            .left(bar_inset)
+            .right(bar_inset)
             .h(px(2.))
+            .rounded_b(px(2.))
             .bg(linear_gradient(
                 90.0,
                 linear_color_stop(spec.primary, 0.0),
@@ -882,6 +887,7 @@ fn render_secondary_bar_card<'a>(
     badge: Option<AnyElement>,
     rows: Vec<(&'a str, String)>,
     ratio: f32,
+    is_battery: bool,
     palette: &Palette,
 ) -> AnyElement {
     let skin = palette.skin;
@@ -905,9 +911,10 @@ fn render_secondary_bar_card<'a>(
             div()
                 .absolute()
                 .top_0()
-                .left_0()
-                .right_0()
+                .left(px(palette.card_radius.max(6.0)))
+                .right(px(palette.card_radius.max(6.0)))
                 .h(px(2.))
+                .rounded_b(px(2.))
                 .bg(linear_gradient(
                     90.0,
                     linear_color_stop(primary, 0.0),
@@ -942,7 +949,11 @@ fn render_secondary_bar_card<'a>(
     }
 
     let bar = if skin == UiSkin::MechaHud {
-        led_meter(ratio, 20, palette, 9.0)
+        if is_battery {
+            led_meter_battery(ratio, 20, palette, 9.0)
+        } else {
+            led_meter(ratio, 20, palette, 9.0)
+        }
     } else {
         div()
             .w_full()

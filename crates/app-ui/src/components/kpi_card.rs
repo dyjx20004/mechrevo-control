@@ -47,14 +47,16 @@ pub fn render_kpi_card(props: KpiCardProps<'_>, palette: &Palette) -> AnyElement
         card = card.shadow(vec![palette.glow_shadow(props.icon_color.opacity(0.12), 16.0)]);
     }
 
-    // 顶部 2px 模式/指标发光色带
+    // 顶部 2px 模式/指标发光色带（缩进至圆角切点内侧，避免 GPUI 矩形裁切导致两角凸出）
+    let bar_inset = px(palette.card_radius.max(6.0));
     card = card.child(
         div()
             .absolute()
             .top_0()
-            .left_0()
-            .right_0()
+            .left(bar_inset)
+            .right(bar_inset)
             .h(px(2.))
+            .rounded_b(px(2.))
             .bg(linear_gradient(
                 90.0,
                 linear_color_stop(props.icon_color.opacity(0.85), 0.0),

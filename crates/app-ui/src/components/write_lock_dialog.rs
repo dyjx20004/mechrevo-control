@@ -1,4 +1,4 @@
-//! 写入锁模态弹窗：硬只读一键复制启动命令；可写软锁支持快捷确认或口令验证。
+//! 写入锁模态弹窗：支持窗口内按钮一键解锁/上锁（默认软件只读），以及 --read-only 强制只读提示。
 
 use gpui::{
     AnyElement, App, ClipboardItem, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -22,11 +22,11 @@ pub enum WriteLockDialogEvent {
     LockNow,
 }
 
-fn build_allow_write_cmd() -> String {
+fn build_normal_launch_cmd() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "mechrevo-control.exe".to_string());
-    format!("& \"{exe}\" --allow-write")
+    format!("& \"{exe}\"")
 }
 
 pub fn render_write_lock_dialog<F>(
@@ -54,7 +54,7 @@ where
 
     let mut body = div().flex().flex_col().gap(px(14.));
     if is_hard {
-        let cmd = build_allow_write_cmd();
+        let cmd = build_normal_launch_cmd();
         let cmd_for_copy = cmd.clone();
         body = body
             .child(
@@ -62,7 +62,7 @@ where
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(palette.fg_muted)
-                    .child("当前处于安全只读模式，所有硬件写入在底层已拦截，可放心监控温度、转速与功耗。如需切换性能模式或调节风扇曲线，请退出后用以下命令启动："),
+                    .child("当前以 --read-only 强制只读参数启动，底层硬件写入已禁用。如需在窗口内使用按钮解锁控制，请退出后直接正常启动（不带 --read-only）："),
             )
             .child(
                 div()
@@ -77,10 +77,10 @@ where
                     .child(
                         div()
                             .font_family(MONO_FONT_FAMILY)
-                            .text_size(px(11.0))
+                            .text_size(px(11.5))
+                            .line_height(px(17.))
                             .text_color(palette.accent)
-                            .whitespace_nowrap()
-                            .overflow_x_hidden()
+                            .min_w_0()
                             .child(cmd),
                     )
                     .child(
@@ -103,7 +103,7 @@ where
                 div()
                     .text_size(px(12.))
                     .text_color(palette.fg_subtle)
-                    .child("提示：带 --allow-write 启动后仍默认锁定，可在顶栏一键确认解锁；写完后随时可重新锁定。"),
+                    .child("提示：正常启动后仍默认处于只读锁定态，可在顶栏直接点击按钮一键解锁或重新锁定。"),
             );
     } else if is_ro {
         let pid_ok = store
@@ -282,7 +282,7 @@ where
             .child(
                 div()
                     .id("write-lock-card")
-                    .w(px(560.))
+                    .w(px(660.))
                     .p(px(24.))
                     .rounded(px(16.))
                     .bg(palette.card)

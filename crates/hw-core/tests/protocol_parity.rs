@@ -17,7 +17,8 @@ use hw_core::hotkey::{HotkeyEvent, decode_scancode};
 use hw_core::nvml::{GpuTelemetrySource, NvmlReport};
 use hw_core::registers::{
     ADDR_AP_OEM_BYTE4, ADDR_AP_OEM_BYTE6, ADDR_CUSTOM_MODE_FLAG, ADDR_MAFAN_CONTROL_BYTE,
-    ADDR_MYFANCCI_MODE_INDEX, ADDR_PL1, ADDR_PL2, ADDR_PL4, ADDR_PROJECT_ID, ADDR_SINGLEKBL_ENABLE,
+    ADDR_MYFANCCI_MODE_INDEX, ADDR_PL1, ADDR_PL2, ADDR_PL4, ADDR_PROJECT_ID, ADDR_RGB_R,
+    ADDR_SINGLEKBL_ENABLE, ADDR_TRIGGER_BYTE,
     BatteryMode, DualFanTable, FanPoint, PerfMode, PowerLimits, PresetMode, RgbColor,
     build_singlezone_enable, combine_rpm, decode_fan_curve_from_ec, default_fan_table,
     duty_percent_to_raw, duty_raw_to_percent, fan_curve_to_ec_plan, is_unverified_write_register,
@@ -150,7 +151,10 @@ fn whitelist_and_unverified_are_disjoint() {
         }
     }
     assert!(is_unverified_write_register(ADDR_MYFANCCI_MODE_INDEX));
-    assert!(is_unverified_write_register(ADDR_SINGLEKBL_ENABLE));
+    assert!(is_writable_register(ADDR_SINGLEKBL_ENABLE));
+    assert!(!is_unverified_write_register(ADDR_SINGLEKBL_ENABLE));
+    assert!(is_unverified_write_register(ADDR_TRIGGER_BYTE));
+    assert!(is_unverified_write_register(ADDR_RGB_R));
 }
 
 #[test]
@@ -180,7 +184,7 @@ fn four_gate_order_and_hard_readonly_bus() {
     // 门禁 1：只读优先于未验证
     assert_eq!(
         guard
-            .write_byte(ADDR_SINGLEKBL_ENABLE, 0x70, "t", true)
+            .write_byte(ADDR_TRIGGER_BYTE, 0x20, "t", true)
             .unwrap_err()
             .code,
         ErrorCode::ReadOnlyLocked
@@ -191,10 +195,17 @@ fn four_gate_order_and_hard_readonly_bus() {
         ErrorCode::ConfirmationRequired
     );
     assert!(!guard.set_read_only(false, Some(UNLOCK_CONFIRMATION)).unwrap());
-    // 门禁 2：未验证拦截
+    // 门禁 2：未验证拦截（RGB / 触发位）
     assert_eq!(
         guard
-            .write_byte(ADDR_SINGLEKBL_ENABLE, 0x70, "t", true)
+            .write_byte(ADDR_TRIGGER_BYTE, 0x20, "t", true)
+            .unwrap_err()
+            .code,
+        ErrorCode::UnverifiedProtocol
+    );
+    assert_eq!(
+        guard
+            .write_byte(ADDR_RGB_R, 50, "t", true)
             .unwrap_err()
             .code,
         ErrorCode::UnverifiedProtocol
@@ -499,4 +510,47 @@ fn sbs_battery_temp_and_cycle_count_decoding() {
     let snap = svc.get_telemetry().unwrap();
     assert_eq!(snap.battery_ec_temp_c, Some(28.9));
     assert_eq!(snap.battery_cycle_count, Some(14));
+}
+
+#[test]
+fn keyboard_0x078c_switch_and_bit4_autoclear() {
+    let bus = Arc::new(MockEcBus::with_options(true, true, Duration::ZERO));
+    bus.set_register(ADDR_SINGLEKBL_ENABLE, 0x60);
+    let guard = Arc::new(SafetyGuard::new(
+        bus.clone(),
+        false,
+        Arc::new(|| Ok(Vec::new())),
+        temp_audit_path("kb-078c"),
+    ));
+    let ctrl = HardwareController::new(bus.clone(), guard);
+
+    // 1. 仅改开关（档位保持 3）：纯写 0x62（保留 Bits3:2 / Bit0 且不置 Bit4）
+    let res_off = ctrl.set_keyboard_basic(false, 3).unwrap();
+    assert_eq!(res_off.register_0x078c, 0x62);
+    assert_eq!(bus.write_log().last().copied(), Some((ADDR_SINGLEKBL_ENABLE, 0x62)));
+
+    // 2. 切换亮度至 1 档：写入 0x30（Bit4=1），Mock EC 消费后回读自动变 0x20 仍校验通过
+    let res_b1 = ctrl.set_keyboard_basic(true, 1).unwrap();
+    assert_eq!(bus.write_log().last().copied(), Some((ADDR_SINGLEKBL_ENABLE, 0x30)));
+    assert_eq!(res_b1.register_0x078c, 0x20);
+    assert_eq!(res_b1.brightness, 1);
+    assert!(res_b1.enabled);
+
+    // 3. 保留低位（Bits3:2 / Bit0）回归测试
+    bus.set_register(ADDR_SINGLEKBL_ENABLE, 0x65);
+    let res_low_off = ctrl.set_keyboard_basic(false, 3).unwrap();
+    assert_eq!(res_low_off.register_0x078c, 0x67);
+    let res_low_b4 = ctrl.set_keyboard_basic(true, 4).unwrap();
+    assert_eq!(bus.write_log().last().copied(), Some((ADDR_SINGLEKBL_ENABLE, 0x95)));
+    assert_eq!(res_low_b4.register_0x078c, 0x85);
+
+    // 4. 带 RGB 的完整写入仍被未验证护栏拦截
+    let prev_len = bus.write_log().len();
+    assert_eq!(
+        ctrl.set_keyboard_backlight(true, 2, RgbColor { r: 255, g: 0, b: 0 })
+            .unwrap_err()
+            .code,
+        ErrorCode::UnverifiedProtocol
+    );
+    assert_eq!(bus.write_log().len(), prev_len);
 }

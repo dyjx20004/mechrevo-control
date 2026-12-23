@@ -566,6 +566,20 @@ impl AppHost {
                                 format!("电池保护模式已切换为 {:?}", res.mode),
                             );
                         }
+                        Ok(CommandOutcome::KeyboardChanged(res)) => {
+                            let msg = if res.enabled {
+                                format!(
+                                    "键盘背光已开启 · {} / 4 档（0x{:02X}）",
+                                    res.brightness, res.register_0x078c
+                                )
+                            } else {
+                                format!(
+                                    "键盘背光已关闭（0x{:02X}）",
+                                    res.register_0x078c
+                                )
+                            };
+                            self.store.push_toast(ToastLevel::Success, msg);
+                        }
                         Err(err) => {
                             if action == "write_lock" {
                                 self.store.write_lock_error = Some(err.message.clone());
@@ -1395,6 +1409,19 @@ impl Render for MechrevoApp {
                             host.save_prefs();
                             cx.notify();
                         }
+                        KeyboardQuickAction::SetKeyboardBasic {
+                            enabled,
+                            brightness,
+                        } => {
+                            if !host.store.is_busy("keyboard_basic") {
+                                host.store.busy_actions.insert("keyboard_basic");
+                                host.worker.send(WorkerCmd::SetKeyboardBasic {
+                                    enabled,
+                                    brightness,
+                                });
+                            }
+                            cx.notify();
+                        }
                     });
                 })
             }
@@ -1544,7 +1571,7 @@ impl Render for MechrevoApp {
                 WriteLockDialogEvent::CopiedCommand => {
                     wl_h.update(cx, |host, cx| {
                         host.store
-                            .push_toast(ToastLevel::Success, "已复制可写启动命令到剪贴板");
+                            .push_toast(ToastLevel::Success, "已复制启动命令到剪贴板");
                         cx.notify();
                     });
                 }

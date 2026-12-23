@@ -98,7 +98,7 @@ pub const ADDR_AP_OEM_BYTE6: u16 = 0x07C6;
 pub const RAMFAN1P5_ENABLE_MASK: u8 = 0x04;
 
 // ---------------------------------------------------------------------------
-// 电池健康保护与单区键盘（键盘写入 UNVERIFIED）
+// 电池健康保护与单区键盘（0x078C 开关/亮度已开放，RGB 仍 UNVERIFIED）
 // ---------------------------------------------------------------------------
 
 pub const ADDR_AP_OEM_BYTE4: u16 = 0x07A6;
@@ -267,6 +267,7 @@ pub const fn is_writable_register(addr: u16) -> bool {
             | ADDR_PL4
             | ADDR_AP_OEM_BYTE6
             | ADDR_AP_OEM_BYTE4
+            | ADDR_SINGLEKBL_ENABLE
     ) || is_fan_table_register(addr)
 }
 
@@ -274,7 +275,6 @@ pub const fn is_unverified_write_register(addr: u16) -> bool {
     matches!(
         addr,
         ADDR_MYFANCCI_MODE_INDEX
-            | ADDR_SINGLEKBL_ENABLE
             | ADDR_TRIGGER_BYTE
             | ADDR_RGB_R
             | ADDR_RGB_G

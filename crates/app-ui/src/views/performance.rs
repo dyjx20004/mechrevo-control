@@ -200,9 +200,10 @@ where
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
-                    .right_0()
+                    .left(px(palette.card_radius.max(6.0)))
+                    .right(px(palette.card_radius.max(6.0)))
                     .h(px(if is_active { 3. } else { 2. }))
+                    .rounded_b(px(2.))
                     .bg(accent.opacity(if is_active { 1.0 } else { 0.55 })),
             )
             .when_enabled(can_write && !busy, |d| {

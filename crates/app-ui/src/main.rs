@@ -84,7 +84,7 @@ gpui_kit_assets::icon_assets!(
 #[derive(Debug, Clone)]
 struct CliOptions {
     mock: bool,
-    allow_write: bool,
+    read_only: bool,
     audit_path: PathBuf,
     minimized: bool,
 }
@@ -92,7 +92,7 @@ struct CliOptions {
 impl CliOptions {
     fn parse() -> Self {
         let mut mock = false;
-        let mut allow_write = false;
+        let mut read_only = false;
         let mut minimized = false;
         let mut audit_path = default_audit_path();
 
@@ -100,7 +100,9 @@ impl CliOptions {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--mock" => mock = true,
-                "--allow-write" => allow_write = true,
+                "--read-only" => read_only = true,
+                // 兼容旧快捷方式与命令行参数：默认已支持窗口内按钮解锁，仍保持初始软件锁定。
+                "--allow-write" => read_only = false,
                 "--minimized" => minimized = true,
                 "--audit-path" => {
                     if let Some(val) = args.next() {
@@ -119,7 +121,7 @@ impl CliOptions {
 
         Self {
             mock,
-            allow_write,
+            read_only,
             audit_path,
             minimized,
         }
@@ -202,12 +204,12 @@ fn main() {
         return;
     };
 
-    // 构建硬件核心层（默认硬只读，仅显式 --allow-write 才允许底层总线可写）。
+    // 构建硬件核心层：默认软件只读锁定（可在窗口内点按钮解锁），仅显式 --read-only 禁用底层可写通道。
     let sys_reader = Arc::new(SystemReader::new());
     let bus: Arc<dyn EcBus> = if opts.mock {
         Arc::new(MockEcBus::with_options(true, true, std::time::Duration::ZERO))
     } else {
-        Arc::new(AcpiEcBus::open(opts.allow_write))
+        Arc::new(AcpiEcBus::open(!opts.read_only))
     };
     let conflict_detector: Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync> = if opts.mock
     {
@@ -246,7 +248,7 @@ fn main() {
     let prefs = UiPrefs::load();
     let audit_display = opts.audit_path.display().to_string();
     let is_mock = opts.mock;
-    let allow_write_arg = opts.allow_write;
+    let allow_write_arg = !opts.read_only;
     let start_minimized = opts.minimized;
 
     gpui_platform::application()
