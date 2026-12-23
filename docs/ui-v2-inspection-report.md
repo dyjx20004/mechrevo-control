@@ -68,3 +68,29 @@
 - 已终止 `--mock` 测试实例，已将 `ui.json` 恢复为深色主题 + `overview` 默认页。
 - 已通过 `explorer.exe` 独立拉起干净的**真机硬只读版** `mechrevo-control.exe` 留在桌面供用户亲自预览。
 - 实机审计写入核验：`target\release\logs\audit.jsonl` 不存在（**EC 写入 = 0 条**）。
+
+---
+
+## 4. 第二轮复验结果（commit `88b7533`）
+
+> 截图目录：`...\scratch\v2_round2\`；安全核验：`target\release\logs\audit.jsonl` 仍不存在（**实机 EC 写入 = 0 条**）。
+
+### 已验证通过 ✅
+- **P1-1 CPU 温度源**：总览页已切为绿色 **`Thermal Zone`** 徽标，实时精确显示 `61.1 °C`（`r2_01_iceblade.png`, `skin_cyberglass.png`, `skin_mechahud.png`）。
+- **P1-4 文本截断**：`系统与设置` 中 CPU 型号（`AMD Ryzen 7 8845H w/ Radeon 780M Graphics (3.79 GHz)`）与双盘 NVMe 存储（各自独立一行）均已完整显示无 `...`（`r2_06_settings.png`）。
+- **3 套视觉皮肤实时切换**：
+  - **`IceBlade`（冰刃仪表）**：240° 矢量弧形仪表盘 + 呼吸端点 + 模式氛围光（`r2_01_iceblade.png`）✅
+  - **`CyberGlass`（赛博玻璃）**：极光渐变 Hero + 动态发光折线（CPU/GPU/双风扇均正常起伏）+ 双色流光进度条（`skin_cyberglass.png`）✅
+  - **`MechaHud`（机甲 HUD）**：硬朗圆角 + L 型角标 + `SYS.01 // CPU` 前缀 + 分段式彩色 LED 电平格（`skin_mechahud.png`）✅
+- **风扇曲线 P2 修复**：红色 `≥85°C 禁区 (<75%)` 四边虚线已闭合，右侧 16 档表第 `15` 档底部留白舒适，`20°C` 与 `0%` 标签已分离（`r2_05_fancurve.png`）。
+- **皮肤预览卡**：`系统与设置` 3 列皮肤预览卡排版清爽（`r2_06_settings.png`）。
+
+### 仍需修复的新问题 / 小瑕疵 ⚠️
+1. **P1 · 硬只读弹窗命令被右侧截断**：`r2_07_writelock.png` 中启动命令末尾 `--allow-write` 被裁成 **`--allow`**（建议弹窗加宽或允许换行，确保完整复制/可见）。
+2. **P2 · 右上角 Toast 长文案溢出右边界**：`r2_01_iceblade.png` 中 `已请求结束原厂冲突进程与 GCUBridge 服务，正在重新检测` 右侧文字超出窗口边缘被裁切（建议限制 `max_w` 并自动换行）。
+3. **P2 · `CPU` 型号末尾 `GHz)` 单独折行**：`r2_06_settings.png` 可略放宽左列宽度或缩小字号保持单行。
+4. **P2 · 机甲 HUD 皮肤**：当前 `电池与电源` 满电分段 LED 条末 3 格为橙/红（建议电量高时偏绿/青，避免误以为告警）。
+
+### 未完成项（因用户催促立即收尾停止）
+- `--mock` 全流程解锁回归（P1-2 & P1-3）、`IceBlade` 性能页海报大卡与「一键结束冲突」按钮并排排版图（本轮启动时原厂进程 `GCUService.exe / GCUBridge.exe` 已退出，未再次出现冲突横幅）暂未在本轮补测。
+

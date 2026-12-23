@@ -164,13 +164,14 @@
 
 RGB 通道：`0x0769`(R) / `0x076A`(G) / `0x076B`(B)，每通道等级范围 `0..50`；原厂 `RGBValueToLevel(value, Base=5)` 对 0..255 颜色按 `clamp(value/5, 1, 50)`（G/B 默认除数 6 并对预设色表做特殊值覆盖）；写完后对 `0x0767` (`ADDR_TRIGGER_BYTE`) 读改写，置 **Bit5 (`0x20`, RGBKeybaord_Trigger)** 触发。默认色寄存器 `0x076C..0x076E` 为只读参考（阶段 A 不写）。
 
-#### 实机观测差异与 `UNVERIFIED` 拦截
+#### 实机单步验证结果（2026-12-23，详见 `docs/kb-078c-verify.md`）
 
-- 实机读取 `0x078C = 0x62` = `0b0110_0010`：`Bit4=0`、`Bits7:5=0b011=3`、`Bit1=1`、`Bit5=1`、`Bit6=1`。
-- 该值**不是**原厂 `SingleZone.SetBrightness_EC` 对任何 `0..4` 级的输出（setter 对 level 3 输出的高 5 位应为 `0x70`，且 Bit4 必为 1）；它与“Bit1=1 熄灭、Bit4 未由原厂单区路径置位”的默认/旧状态相符，也可能硬件会自动清 Bit4。仅凭一次只读快照无法确认写后的硬件可逆行为。
-- 另：`SingleColorKeyboard` 类（`KeyboardType=2`，非本机）使用 `Data>>5` 读电平、`Data|=0x10` 写、范围 0..2，且 `SetPower` 用 Bit1 反向语义，进一步说明不能用其他机型分支猜测本机。
-- **因此阶段 A 将整个单区键盘写入组标记为 `UNVERIFIED` 并保持拦截**：`0x078C`、`0x0767`、`0x0769..0x076B` 不在可写白名单；`controller.set_keyboard_backlight` 完成参数校验与原厂编码构造后，仍会被护栏以 `403 UNVERIFIED_PROTOCOL` 拦截，绝不会向真实 EC 发写请求。
-- 待人工验证：在停止原厂 UI（或确认其不抢写）后，先只读确认原值，再单独测试“仅清除 Bit1”“level 0→4 逐级写 `0x078C`”并比较前后值、实际灯效与再次读回；若需验证 RGB 与触发位，再记录单步前后值并写入本文档升级为 verified。
+- 此前只读快照读到 `0x078C = 0x62`（`0b0110_0010`，`Bit4=0`、`Bits7:5=3`、`Bit1=1`），曾与原厂 setter 强制置 `Bit4=1` 的静态逻辑存在表面差异。
+- **2026-12-23 实机单步盯屏验证已完成，结论改为「分项分级放开」**：
+  - **背光开关（`0x078C` Bit1，`1=Off / 0=On`）**：**`VERIFIED`**。纯读改写 `0x60 -> 0x62`（不置 Bit4）键盘立即熄灭，保持 4 秒后恢复 `0x60` 复亮，完全可逆。
+  - **亮度档位（`0x078C` Bits7:5 + Bit4）**：**协议层已破案、`PARTIALLY VERIFIED` / 实验性放开**。按 `(cur & 0x1F) | 0x10 | (level << 5)` 写入 `0x30/0x90/0x70` 后，回读自动变为 `0x20/0x80/0x60`——证实 **`Bit4` 是 EC 消费即自动清零的提交位**，`Bits7:5` 保持目标档位（因此校验回读必须忽略 `Bit4`）。肉眼亮度差异未获明确正向感知，先在 UI 开放 0–4 档供暗光环境手动复核。
+  - **单区 RGB 调色（`0x0769..0x076B` + `0x0767` Bit5）**：**继续维持 `UNVERIFIED` 永久拦截写入**。实测写入 `(50, 1, 1)` 并置 `0x0767 Bit5` 后，`Bit5` 同样自动清零、RGB 回读 `(50, 1, 1)`，但键盘灯色**完全未变化**（且初始 RGB=(0,0,0) 时键盘仍亮着），需后续排查新版 `GCUService.exe` 的 RGB 下发路径与 `0x076C..0x076E` 等寄存器。
+- **白名单策略**：仅将 `0x078C` 移入可写白名单（严格读改写保留 `Bits3:2` 与 `Bit0`，仅改开关时纯改 `Bit1`，改亮度时置 `Bit4=1` 且回读校验忽略 `Bit4`）；`0x0767`、`0x0769..0x076B` 仍由 `SafetyGuard` 永久拦截返回 `403 UNVERIFIED_PROTOCOL`。`controller.set_keyboard_backlight`（含 RGB）预检 `ADDR_RGB_R` 以保证原子拦截，不半途写入 `0x078C`。
 
 ---
 
@@ -180,12 +181,12 @@ RGB 通道：`0x0769`(R) / `0x076A`(G) / `0x076B`(B)，每通道等级范围 `0.
 | :--- | :--- | :--- |
 | (a) CPU/GPU 温度 EC 寄存器 | `GCUService` 不读 `0x043E/0x044F`；CPU 用 Windows `Thermal Zone Information` 性能计数器减 273.2，GPU 用 NVAPI/ADL。仅将两地址作为只读候选遥测，`temperature_verified=false` | **UNVERIFIED（只读观测；禁止写入）** |
 | (b) `0x07C6` RamFan1p5 开关 | **Bit2，掩码 `0x04`**；写前清 `&0xFB`，按 `EC[0x0F00]\|\|EC[0x0F01]` 非零置位；保留 Whisper 低两位 | **VERIFIED（静态源码 100%）** |
-| (c) `0x078C` 单区键盘背光 | 静态：Bit1=Off，Bits7:5=亮度 0..4，Bit4 setter 置 1，Bits3:2 与 Turbo 类型共用；RGB `0x0769..B`(0..50)+`0x0767` Bit5 触发。实机 `0x62` 与 setter 输出不一致 | **UNVERIFIED（保持写入拦截）** |
+| (c) `0x078C` 单区键盘背光 | `Bit1` 开关实测通过（纯改 `Bit1` 即生效）；`Bit4` 为 EC 自动清零提交位，`Bits7:5` 亮度档位实验性开放 0–4 档供暗光复核；RGB `0x0769..B`+`0x0767 Bit5` 实测未变色继续拦截 | **`0x078C` VERIFIED（分项放开）；RGB 仍 UNVERIFIED** |
 | (d) 模式/功耗墙顺序 | 实际 RamFan1p5 路径：`0x0751`（Office A0/Gaming 00/Turbo 10/Custom 00+OC位，强冷 OR40）→`0x0726` Bit7 自定义标志→Custom 顺序 `0x0783→0x0784→0x0785`；非 Custom 原厂写 0 哨兵。`0x07AB` 不属于本机实际路径 | **VERIFIED（写入顺序/位值）；`0x07AB` 写入保持拦截；迟滞物理比较方向为静态推断** |
 
 ## 5. 安全边界与互斥规则
 
-1. **禁止触碰 BIOS 刷写与未验证寄存器**：不实现 `BIOS_OTA`；不写 `0x07AB`、`0x078C`、`0x0767`、`0x0769..0x076B`、`0x043E`、`0x044F`、默认表寄存器、`0x0740/0x0741/0x0726` 以外的未知地址（`0x0726` 仅由原厂验证的模式流程写 Bit7 读改写）。
+1. **禁止触碰 BIOS 刷写与未验证寄存器**：不实现 `BIOS_OTA`；不写 `0x07AB`、`0x0767`、`0x0769..0x076B`、`0x043E`、`0x044F`、默认表寄存器、`0x0740/0x0741/0x0726` 以外的未知地址（`0x0726` 仅由原厂验证的模式流程写 Bit7 读改写；`0x078C` 仅限读改写开关 `Bit1` 与亮度 `Bits7:5`/`Bit4` 保留低位）。
 2. **写前四重门禁**：白名单 + ProjectID==0x19 + read_only==False + 无原厂冲突进程。只读锁最先拦截，确保绝不在只读状态进入写入路径。`GET /api/health` 同时暴露 `write_capable`；当真实总线处于硬只读（`write_capable=False`）时，解锁请求返回 `403 BUS_READ_ONLY` 并保持 `read_only=True`，必须先以 `--allow-write` 重启服务才可解锁。
 3. **风扇曲线安全护栏**：16 档、尾部 255、非递减 UpT/Duty、保守迟滞结构校验，`>=85°C` 及最高有效温档强制 `Duty>=75%`，占空比写 `duty*2` 并逐字节回读。
 4. **防止与原厂服务抢写 EC**：写入前检测 `GCUService.exe` / `GamingCenter3_Cross.exe` / `GCUBridge.exe`；阶段 A 真机测试保持只读，实际写入需先暂停原厂控制进程并人工确认。
