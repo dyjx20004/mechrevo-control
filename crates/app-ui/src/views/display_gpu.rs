@@ -117,10 +117,19 @@ where
                 .pt(px(2.))
                 .child(
                     Switch::new("dg-auto-hz-power")
-                        .checked(store.auto_refresh_on_power)
+                        .checked(store.power_auto_enabled)
                         .label(format!(
-                            "插电 / 电池自动切换（AC {} Hz / 电池 {} Hz）",
-                            store.ac_refresh_hz, store.dc_refresh_hz
+                            "插电 / 电池自动切换（AC {} / 电池 {}，与「电池与电源」同步）",
+                            store
+                                .ac_rule
+                                .refresh_hz
+                                .map(|h| format!("{h} Hz"))
+                                .unwrap_or_else(|| "保持不变".to_string()),
+                            store
+                                .dc_rule
+                                .refresh_hz
+                                .map(|h| format!("{h} Hz"))
+                                .unwrap_or_else(|| "保持不变".to_string()),
                         ))
                         .on_change(move |checked, _, cx| {
                             power_cb(DisplayGpuAction::ToggleAutoRefreshOnPower(*checked), cx);

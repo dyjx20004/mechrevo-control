@@ -14,7 +14,9 @@ use hw_core::registers::{
 use hw_core::validate_fan_curve;
 
 use crate::components::fan_curve_canvas::{FanCurveCanvasProps, render_fan_curve_canvas};
-use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
+use crate::components::segmented_slider::{
+    SegmentOption, section_header, segmented_slider, segmented_slider_opt,
+};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::{AppStore, FanSide};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
@@ -261,13 +263,13 @@ where
             ),
             palette,
         ))
-        .child(segmented_slider(
+        .child(segmented_slider_opt(
             "fan-preset-seg",
             FanCurvePreset::ALL
                 .iter()
                 .map(|p| SegmentOption::new(p.label()))
                 .collect(),
-            store.fan_preset_idx.unwrap_or(1),
+            store.fan_preset_idx,
             false,
             palette,
             move |idx, cx| {

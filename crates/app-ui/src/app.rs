@@ -58,6 +58,9 @@ pub struct AppHost {
     pub tray: Option<TrayController>,
     pub active_window: Option<WindowHandle<Root>>,
     last_ac_online: Option<bool>,
+    power_ctl_synced_for_ac: Option<bool>,
+    skip_mode_sync_hz: bool,
+    skip_mode_sync_wp: bool,
     battery_restore_attempted: bool,
     wake_rx: Option<std::sync::mpsc::Receiver<()>>,
     _pump_task: gpui::Task<()>,
@@ -177,6 +180,9 @@ impl AppHost {
             tray,
             active_window: None,
             last_ac_online: None,
+            power_ctl_synced_for_ac: None,
+            skip_mode_sync_hz: false,
+            skip_mode_sync_wp: false,
             battery_restore_attempted: false,
             wake_rx,
             _pump_task: pump_task,
@@ -682,6 +688,9 @@ impl AppHost {
         if want_hw {
             if self.store.can_write() {
                 if let Some(mode) = rule.perf_mode {
+                    // 规则已显式指定刷新率 / Windows 电源模式时，避免 ModeChanged 回调按默认映射覆盖。
+                    self.skip_mode_sync_hz = rule.refresh_hz.is_some();
+                    self.skip_mode_sync_wp = rule.win_power_mode.is_some();
                     self.send_mode(mode, None);
                 }
                 if let Some(kb_on) = rule.keyboard_on
@@ -725,6 +734,8 @@ impl AppHost {
                 WorkerEvent::TelemetryUpdated(snap) => {
                     // 检测 AC/DC 电源边沿变化，若开启全套自动化则执行对应规则。
                     let curr_ac = snap.battery.ac_online;
+                    let first_ac_sync =
+                        curr_ac.is_some() && self.power_ctl_synced_for_ac.is_none();
                     if let (Some(prev), Some(curr)) = (self.last_ac_online, curr_ac)
                         && prev != curr
                         && self.store.power_auto_enabled
@@ -740,6 +751,10 @@ impl AppHost {
                         self.last_ac_online = curr_ac;
                     }
                     self.store.apply_telemetry(snap);
+                    if first_ac_sync {
+                        self.power_ctl_synced_for_ac = curr_ac;
+                        self.refresh_power_ctl(cx);
+                    }
                 }
                 WorkerEvent::StateUpdated(st) => {
                     self.store.apply_state(st);
@@ -789,17 +804,27 @@ impl AppHost {
                                 ToastLevel::Success,
                                 format!("性能模式已切换为 {:?}", res.requested_mode),
                             );
-                            if self.store.sync_refresh_with_mode {
+                            let skip_hz = std::mem::take(&mut self.skip_mode_sync_hz);
+                            let skip_wp = std::mem::take(&mut self.skip_mode_sync_wp);
+                            if self.store.sync_refresh_with_mode && !skip_hz {
                                 let target_hz = match res.requested_mode {
-                                    PerfMode::Office => self.store.dc_refresh_hz,
-                                    PerfMode::Gaming | PerfMode::Turbo => self.store.ac_refresh_hz,
+                                    PerfMode::Office => self
+                                        .store
+                                        .dc_rule
+                                        .refresh_hz
+                                        .unwrap_or(self.store.dc_refresh_hz),
+                                    PerfMode::Gaming | PerfMode::Turbo => self
+                                        .store
+                                        .ac_rule
+                                        .refresh_hz
+                                        .unwrap_or(self.store.ac_refresh_hz),
                                     PerfMode::Custom => self.store.display_refresh.current_hz,
                                 };
                                 if target_hz != self.store.display_refresh.current_hz {
                                     self.apply_refresh_rate(target_hz, Some("模式联动"));
                                 }
                             }
-                            if self.store.sync_win_power_with_mode {
+                            if self.store.sync_win_power_with_mode && !skip_wp {
                                 let target_wp = match res.requested_mode {
                                     PerfMode::Office => Some(WinPowerMode::BestPowerEfficiency),
                                     PerfMode::Gaming => Some(WinPowerMode::Balanced),
@@ -898,6 +923,10 @@ impl AppHost {
                             self.store.push_toast(ToastLevel::Success, msg);
                         }
                         Err(err) => {
+                            if action == "set_mode" {
+                                self.skip_mode_sync_hz = false;
+                                self.skip_mode_sync_wp = false;
+                            }
                             if action == "write_lock" {
                                 self.store.write_lock_error = Some(err.message.clone());
                             }
@@ -1698,6 +1727,7 @@ impl Render for MechrevoApp {
                             FanCurveAction::ToggleEnable(en) => {
                                 host.store.draft_fan.enable = en;
                                 host.store.draft_fan.dirty = true;
+                                host.store.fan_preset_idx = None;
                                 cx.notify();
                             }
                             FanCurveAction::SelectSlot(idx) => {
@@ -1710,6 +1740,7 @@ impl Render for MechrevoApp {
                                 let cur_d = (curve[idx].duty as i16 + delta).clamp(0, 100) as f32;
                                 apply_drag_point(curve, idx, cur_t, cur_d);
                                 host.store.draft_fan.dirty = true;
+                                host.store.fan_preset_idx = None;
                                 cx.notify();
                             }
                             FanCurveAction::ApplyCurve => {
@@ -1724,11 +1755,13 @@ impl Render for MechrevoApp {
                             }
                             FanCurveAction::DiscardDraft => {
                                 host.store.discard_fan_draft();
+                                host.store.fan_preset_idx = None;
                                 cx.notify();
                             }
                             FanCurveAction::ResetDefault => {
                                 if !host.store.is_busy("reset_fan_curve") {
                                     host.store.busy_actions.insert("reset_fan_curve");
+                                    host.store.fan_preset_idx = None;
                                     host.worker.send(WorkerCmd::ResetFanCurve(
                                         host.store.draft_fan.ref_mode,
                                     ));
@@ -1768,6 +1801,7 @@ impl Render for MechrevoApp {
                             let duty = c.y_to_duty(pos.y.into());
                             apply_drag_point(host.store.draft_fan.active_curve_mut(), idx, temp, duty);
                             host.store.draft_fan.dirty = true;
+                            host.store.fan_preset_idx = None;
                             cx.notify();
                         });
                     },
@@ -1908,8 +1942,14 @@ impl Render for MechrevoApp {
                         }
                         BatteryPowerAction::UpdateRule { is_ac, rule } => {
                             if is_ac {
+                                if let Some(hz) = rule.refresh_hz {
+                                    host.store.ac_refresh_hz = hz;
+                                }
                                 host.store.ac_rule = rule;
                             } else {
+                                if let Some(hz) = rule.refresh_hz {
+                                    host.store.dc_refresh_hz = hz;
+                                }
                                 host.store.dc_rule = rule;
                             }
                             host.save_prefs();

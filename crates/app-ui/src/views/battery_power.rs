@@ -349,6 +349,41 @@ where
     let r_wp = rule.clone();
     let cb_wp = on_action;
 
+    let cur_ac_badge = match tel.and_then(|t| t.battery.ac_online) {
+        Some(true) => protocol_badge("当前：插电 (AC)", BadgeTone::Accent, palette),
+        Some(false) => protocol_badge("当前：电池 (DC)", BadgeTone::Warning, palette),
+        None => protocol_badge("当前：未知", BadgeTone::Neutral, palette),
+    };
+    let cur_perf_str = match st.and_then(|s| s.mode) {
+        Some(PerfMode::Office) => "办公静音",
+        Some(PerfMode::Gaming) => "均衡游戏",
+        Some(PerfMode::Turbo) => "狂暴释放",
+        Some(PerfMode::Custom) => "自定义",
+        None => "--",
+    }
+    .to_string();
+    let cur_hz_str = if store.display_refresh.current_hz > 0 {
+        format!("{} Hz", store.display_refresh.current_hz)
+    } else {
+        "--".to_string()
+    };
+    let cur_kb_str = st
+        .map(|s| if s.keyboard.enabled { "开启" } else { "关闭" })
+        .unwrap_or("--")
+        .to_string();
+    let cur_boost_str = store
+        .power_ctl
+        .cpu_boost
+        .map(|b| b.label())
+        .unwrap_or("--")
+        .to_string();
+    let cur_wp_str = store
+        .power_ctl
+        .win_power_mode
+        .map(|w| w.label())
+        .unwrap_or("--")
+        .to_string();
+
     let rule_disabled = !store.power_auto_enabled;
     let power_auto_card = div()
         .w_full()
@@ -364,31 +399,52 @@ where
             "03",
             "插电与拔电自动化",
             Some(
-                Switch::new("bat-power-auto-switch")
-                    .checked(store.power_auto_enabled)
-                    .label(if store.power_auto_enabled {
-                        "已开启自动切换"
-                    } else {
-                        "已关闭"
-                    })
-                    .on_change(move |checked, _, cx| {
-                        auto_toggle_cb(BatteryPowerAction::TogglePowerAuto(*checked), cx);
-                    })
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(cur_ac_badge)
+                    .child(
+                        Switch::new("bat-power-auto-switch")
+                            .checked(store.power_auto_enabled)
+                            .label(if store.power_auto_enabled {
+                                "已开启自动切换"
+                            } else {
+                                "已关闭"
+                            })
+                            .on_change(move |checked, _, cx| {
+                                auto_toggle_cb(BatteryPowerAction::TogglePowerAuto(*checked), cx);
+                            }),
+                    )
                     .into_any_element(),
             ),
             palette,
         ))
-        .child(div().w(px(300.)).child(segmented_slider(
-            "bat-rule-tab-seg",
-            vec![
-                SegmentOption::new("插电时 (AC)").with_icon(IconName::Zap),
-                SegmentOption::new("拔电时 (DC)").with_icon(IconName::BatteryMedium),
-            ],
-            usize::from(!is_ac_tab),
-            false,
-            palette,
-            move |idx, cx| tab_cb(BatteryPowerAction::SelectRuleTab(idx), cx),
-        )))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .child(div().w(px(300.)).child(segmented_slider(
+                    "bat-rule-tab-seg",
+                    vec![
+                        SegmentOption::new("插电时 (AC)").with_icon(IconName::Zap),
+                        SegmentOption::new("拔电时 (DC)").with_icon(IconName::BatteryMedium),
+                    ],
+                    usize::from(!is_ac_tab),
+                    false,
+                    palette,
+                    move |idx, cx| tab_cb(BatteryPowerAction::SelectRuleTab(idx), cx),
+                )))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.fg_subtle)
+                        .child("下方仅配置电源插拔触发时的预设规则，不会直接改动当前实时状态"),
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -396,6 +452,7 @@ where
                 .gap(px(10.))
                 .child(rule_row(
                     "性能模式",
+                    cur_perf_str,
                     segmented_slider(
                         "bat-rule-perf-seg",
                         vec![
@@ -424,6 +481,7 @@ where
                 ))
                 .child(rule_row(
                     "屏幕刷新率",
+                    cur_hz_str,
                     segmented_slider(
                         "bat-rule-hz-seg",
                         vec![
@@ -451,6 +509,7 @@ where
                 ))
                 .child(rule_row(
                     "键盘背光",
+                    cur_kb_str,
                     segmented_slider(
                         "bat-rule-kb-seg",
                         vec![
@@ -477,6 +536,7 @@ where
                 ))
                 .child(rule_row(
                     "CPU 睿频",
+                    cur_boost_str,
                     segmented_slider(
                         "bat-rule-boost-seg",
                         vec![
@@ -504,6 +564,7 @@ where
                 ))
                 .child(rule_row(
                     "Windows 电源模式",
+                    cur_wp_str,
                     segmented_slider(
                         "bat-rule-wp-seg",
                         vec![
@@ -567,19 +628,37 @@ where
         .into_any_element()
 }
 
-fn rule_row(label: &'static str, control: AnyElement, palette: &Palette) -> AnyElement {
+fn rule_row(
+    label: &'static str,
+    current_value: String,
+    control: AnyElement,
+    palette: &Palette,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(px(14.))
         .child(
             div()
-                .w(px(120.))
+                .w(px(136.))
                 .flex_shrink_0()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.fg_muted)
-                .child(label),
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.fg)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(10.5))
+                        .text_color(palette.fg_subtle)
+                        .child(format!("当前: {current_value}")),
+                ),
         )
         .child(div().flex_1().min_w_0().child(control))
         .into_any_element()

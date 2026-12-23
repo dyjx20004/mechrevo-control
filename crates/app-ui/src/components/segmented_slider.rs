@@ -41,12 +41,23 @@ pub fn segmented_slider<F>(
 where
     F: Fn(usize, &mut App) + Clone + 'static,
 {
+    segmented_slider_opt(id_prefix, options, Some(selected_idx), disabled, palette, on_select)
+}
+
+/// 可空选中的分段胶囊滑块轨（传 `None` 时不高亮任何档位，适合预设档位等可被手动打破的选中态）。
+pub fn segmented_slider_opt<F>(
+    id_prefix: &'static str,
+    options: Vec<SegmentOption>,
+    selected_idx: Option<usize>,
+    disabled: bool,
+    palette: &Palette,
+    on_select: F,
+) -> AnyElement
+where
+    F: Fn(usize, &mut App) + Clone + 'static,
+{
     let count = options.len();
-    let clamped = if count == 0 {
-        0
-    } else {
-        selected_idx.min(count - 1)
-    };
+    let clamped = selected_idx.and_then(|idx| (count > 0).then_some(idx.min(count - 1)));
     let interactive = !disabled && count > 0;
     let transparent = rgba(0x00000000);
 
@@ -62,7 +73,7 @@ where
         .gap(px(3.));
 
     for (idx, opt) in options.into_iter().enumerate() {
-        let active = idx == clamped;
+        let active = clamped == Some(idx);
         let cb = on_select.clone();
         let fg = if active { palette.fg } else { palette.fg_muted };
 
