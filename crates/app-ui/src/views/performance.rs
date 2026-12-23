@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::slider::{Slider, SliderState};
+use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 use hw_core::registers::{PerfMode, PowerLimits, PresetMode, default_power_limits};
@@ -15,6 +16,7 @@ use crate::components::segmented_slider::{
     SegmentOption, section_header, segmented_slider, stepper_pill,
 };
 use crate::components::{BadgeTone, protocol_badge};
+use crate::power_ctl::{CpuBoostMode, WinPowerMode};
 use crate::state::{AppStore, PerfSubTab};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
 use crate::views::fan_curve::{FanCurveAction, render_fan_curve};
@@ -26,6 +28,9 @@ pub enum PerfAction {
     AdjustPl { which: u8, delta: i16 },
     ApplyCustomPl,
     DiscardPl,
+    SetCpuBoost(CpuBoostMode),
+    SetWinPowerMode(WinPowerMode),
+    ToggleSyncWinPower(bool),
     ApplyProfile(String),
     SaveCurrentAsProfile,
     DeleteProfile(String),
@@ -413,12 +418,133 @@ where
             ),
     );
 
+    // 03 / Windows 电源与睿频（纯 Windows API，免管理员、零 EC 风险）
+    let boost_cur = store
+        .power_ctl
+        .cpu_boost
+        .unwrap_or(CpuBoostMode::EfficientAggressive);
+    let wp_cur = store
+        .power_ctl
+        .win_power_mode
+        .unwrap_or(WinPowerMode::Balanced);
+    let overlay_ok = store.power_ctl.overlay_supported || store.is_mock;
+    let boost_cb = on_action.clone();
+    let wp_cb = on_action.clone();
+    let sync_wp_cb = on_action;
+
+    let win_power_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(section_header(
+            "03",
+            "Windows 电源与睿频",
+            Some(protocol_badge(
+                "免管理员 · 零 EC 风险",
+                BadgeTone::Success,
+                palette,
+            )),
+            palette,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.fg_muted)
+                        .child("CPU 睿频策略（PERFBOOSTMODE）"),
+                )
+                .child(segmented_slider(
+                    "perf-boost-seg",
+                    vec![
+                        SegmentOption::new("关闭（静音省电）"),
+                        SegmentOption::new("高效积极（推荐）"),
+                        SegmentOption::new("积极满血"),
+                    ],
+                    boost_cur.index(),
+                    false,
+                    palette,
+                    move |idx, cx| {
+                        boost_cb(PerfAction::SetCpuBoost(CpuBoostMode::from_index(idx)), cx);
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.fg_muted)
+                                .child("Windows 电源模式（Overlay Scheme）"),
+                        )
+                        .children(if !overlay_ok {
+                            Some(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(palette.warning)
+                                    .child("当前系统未提供 Overlay 接口"),
+                            )
+                        } else {
+                            None
+                        }),
+                )
+                .child(segmented_slider(
+                    "perf-winmode-seg",
+                    vec![
+                        SegmentOption::new("最佳能效"),
+                        SegmentOption::new("平衡"),
+                        SegmentOption::new("最佳性能"),
+                    ],
+                    wp_cur.index(),
+                    !overlay_ok,
+                    palette,
+                    move |idx, cx| {
+                        wp_cb(
+                            PerfAction::SetWinPowerMode(WinPowerMode::from_index(idx)),
+                            cx,
+                        );
+                    },
+                )),
+        )
+        .child(
+            div()
+                .pt(px(2.))
+                .child(
+                    Switch::new("perf-sync-winpower")
+                        .checked(store.sync_win_power_with_mode)
+                        .label("切换办公 / 均衡 / 狂暴模式时，自动同步 Windows 电源模式")
+                        .on_change(move |checked, _, cx| {
+                            sync_wp_cb(PerfAction::ToggleSyncWinPower(*checked), cx);
+                        }),
+                ),
+        );
+
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .child(mode_master_card)
         .child(panel)
+        .child(win_power_card)
         .into_any_element()
 }
 

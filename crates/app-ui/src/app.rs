@@ -29,16 +29,18 @@ use crate::components::write_lock_dialog::{WriteLockDialogEvent, render_write_lo
 use crate::conflict_killer;
 use crate::dgpu;
 use crate::display;
+use crate::power_ctl::{self, CpuBoostMode, WinPowerMode};
 use crate::profiles::{self, UserProfile};
 use crate::state::{
     AppStore, NavTab, PerfSubTab, ToastLevel, battery_mode_label, effective_pl_for_draft,
     extract_local_hms, format_hotkey_event, should_auto_restore_battery_mode,
 };
-use crate::theme::{MONO_FONT_FAMILY, Palette, UiPrefs, apply_to_gpui};
+use crate::system_quick::{self, RadioTarget};
+use crate::theme::{MONO_FONT_FAMILY, Palette, PowerSceneRule, UiPrefs, apply_to_gpui};
 use crate::tray::{TrayAction, TrayController};
 use crate::views::battery_power::{BatteryPowerAction, render_battery_power};
 use crate::views::display_gpu::{DisplayGpuAction, render_display_gpu};
-use crate::views::fan_curve::FanCurveAction;
+use crate::views::fan_curve::{FanCurveAction, preset_fan_table};
 use crate::views::keyboard_quick::{KeyboardQuickAction, render_keyboard_quick};
 use crate::views::overview::{OverviewAction, render_overview};
 use crate::views::performance::{PerfAction, render_performance};
@@ -91,6 +93,10 @@ impl AppHost {
         store.ac_refresh_hz = prefs.ac_refresh_hz;
         store.dc_refresh_hz = prefs.dc_refresh_hz;
         store.sync_refresh_with_mode = prefs.sync_refresh_with_mode;
+        store.sync_win_power_with_mode = prefs.sync_win_power_with_mode;
+        store.power_auto_enabled = prefs.effective_power_auto_enabled();
+        store.ac_rule = prefs.ac_rule.clone();
+        store.dc_rule = prefs.dc_rule.clone();
         store.geek_mode = prefs.geek_mode;
         store.osd_enabled = prefs.osd_enabled;
         store.quick_unlock_mode = prefs.quick_unlock_mode;
@@ -147,6 +153,24 @@ impl AppHost {
             }
         });
 
+        // 启动后异步拉取一次 Windows 电源策略与系统快捷开关状态，不阻塞 UI。
+        let init_mock = is_mock;
+        cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async move {
+                (
+                    power_ctl::query_power_control(init_mock, None),
+                    system_quick::query_system_quick(init_mock),
+                )
+            });
+            let (pc, sq) = task.await;
+            let _ = this.update(cx, |host, cx| {
+                host.store.power_ctl = pc;
+                host.store.system_quick = sq;
+                cx.notify();
+            });
+        })
+        .detach();
+
         Self {
             store,
             worker,
@@ -166,10 +190,14 @@ impl AppHost {
             ambient_glow: self.store.ambient_glow,
             minimize_to_tray: self.store.minimize_to_tray,
             last_tab: self.store.active_tab,
-            auto_refresh_on_power: self.store.auto_refresh_on_power,
-            ac_refresh_hz: self.store.ac_refresh_hz,
-            dc_refresh_hz: self.store.dc_refresh_hz,
+            auto_refresh_on_power: self.store.power_auto_enabled,
+            ac_refresh_hz: self.store.ac_rule.refresh_hz.unwrap_or(self.store.ac_refresh_hz),
+            dc_refresh_hz: self.store.dc_rule.refresh_hz.unwrap_or(self.store.dc_refresh_hz),
             sync_refresh_with_mode: self.store.sync_refresh_with_mode,
+            sync_win_power_with_mode: self.store.sync_win_power_with_mode,
+            power_auto_enabled: Some(self.store.power_auto_enabled),
+            ac_rule: self.store.ac_rule.clone(),
+            dc_rule: self.store.dc_rule.clone(),
             geek_mode: self.store.geek_mode,
             osd_enabled: self.store.osd_enabled,
             quick_unlock_mode: self.store.quick_unlock_mode,
@@ -467,6 +495,221 @@ impl AppHost {
         .detach();
     }
 
+    pub fn refresh_power_ctl(&mut self, cx: &mut Context<Self>) {
+        let is_mock = self.store.is_mock;
+        let ac = self
+            .store
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.battery.ac_online);
+        let task = cx
+            .background_executor()
+            .spawn(async move { power_ctl::query_power_control(is_mock, ac) });
+        cx.spawn(async move |this, cx| {
+            let pc = task.await;
+            let _ = this.update(cx, |host, cx| {
+                host.store.power_ctl = pc;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_system_quick(&mut self, cx: &mut Context<Self>) {
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { system_quick::query_system_quick(is_mock) });
+        cx.spawn(async move |this, cx| {
+            let sq = task.await;
+            let _ = this.update(cx, |host, cx| {
+                host.store.system_quick = sq;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_cpu_boost(&mut self, mode: CpuBoostMode, cx: &mut Context<Self>) {
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { power_ctl::set_cpu_boost(mode, is_mock) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                match res {
+                    Ok(m) => {
+                        host.store.power_ctl.cpu_boost = Some(m);
+                        host.store.push_toast(
+                            ToastLevel::Success,
+                            format!("CPU 睿频策略已切换为「{}」", m.label()),
+                        );
+                    }
+                    Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_win_power_mode(
+        &mut self,
+        mode: WinPowerMode,
+        reason: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { power_ctl::set_win_power_mode(mode, is_mock) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                match res {
+                    Ok(m) => {
+                        host.store.power_ctl.win_power_mode = Some(m);
+                        let msg = match reason {
+                            Some(r) => format!("{r}：Windows 电源模式已切至「{}」", m.label()),
+                            None => format!("Windows 电源模式已切至「{}」", m.label()),
+                        };
+                        host.store.push_toast(ToastLevel::Success, msg);
+                    }
+                    Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_brightness(&mut self, pct: u8, cx: &mut Context<Self>) {
+        let clamped = pct.min(100);
+        self.store.system_quick.brightness_pct = Some(clamped);
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { system_quick::set_brightness(clamped, is_mock) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                match res {
+                    Ok(val) => host.store.system_quick.brightness_pct = Some(val),
+                    Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_radio(&mut self, target: RadioTarget, on: bool, cx: &mut Context<Self>) {
+        let is_mock = self.store.is_mock;
+        let label = match target {
+            RadioTarget::WiFi => "Wi-Fi",
+            RadioTarget::Bluetooth => "蓝牙",
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { system_quick::set_radio(target, on, is_mock) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                match res {
+                    Ok(state) => {
+                        match target {
+                            RadioTarget::WiFi => host.store.system_quick.wifi_on = Some(state),
+                            RadioTarget::Bluetooth => {
+                                host.store.system_quick.bluetooth_on = Some(state)
+                            }
+                        }
+                        host.store.push_toast(
+                            ToastLevel::Success,
+                            format!("{label} 已{}", if state { "开启" } else { "关闭" }),
+                        );
+                    }
+                    Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_mic_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        let is_mock = self.store.is_mock;
+        let task = cx
+            .background_executor()
+            .spawn(async move { system_quick::set_mic_muted(muted, is_mock) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |host, cx| {
+                match res {
+                    Ok(m) => {
+                        host.store.system_quick.mic_muted = Some(m);
+                        host.store.push_toast(
+                            ToastLevel::Success,
+                            if m { "麦克风已静音" } else { "麦克风已恢复收音" },
+                        );
+                    }
+                    Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 执行插电 / 拔电自动化场景规则：系统项直接下发，EC 硬件项仅在已解锁且无冲突时联动。
+    pub fn apply_power_scene_rule(
+        &mut self,
+        rule: PowerSceneRule,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(hz) = rule.refresh_hz {
+            self.apply_refresh_rate(hz, Some(label));
+        }
+        if let Some(boost) = rule.cpu_boost {
+            self.apply_cpu_boost(boost, cx);
+        }
+        if let Some(wp) = rule.win_power_mode {
+            self.apply_win_power_mode(wp, Some(label), cx);
+        }
+
+        let want_hw = rule.perf_mode.is_some() || rule.keyboard_on.is_some();
+        if want_hw {
+            if self.store.can_write() {
+                if let Some(mode) = rule.perf_mode {
+                    self.send_mode(mode, None);
+                }
+                if let Some(kb_on) = rule.keyboard_on
+                    && !self.store.is_busy("keyboard_basic")
+                {
+                    let cur_bri = self
+                        .store
+                        .state
+                        .as_ref()
+                        .map(|s| s.keyboard.brightness)
+                        .unwrap_or(2)
+                        .min(4);
+                    let target_bri = if kb_on && cur_bri == 0 { 2 } else { cur_bri };
+                    self.store.busy_actions.insert("keyboard_basic");
+                    self.worker.send(WorkerCmd::SetKeyboardBasic {
+                        enabled: kb_on,
+                        brightness: target_bri,
+                    });
+                }
+            } else {
+                self.store.push_toast(
+                    ToastLevel::Info,
+                    format!("{label}：已切换系统项，硬件模式需解锁控制后联动"),
+                );
+            }
+        }
+    }
+
     fn pump_events(&mut self, cx: &mut Context<Self>) {
         let mut dirty = false;
 
@@ -480,19 +723,18 @@ impl AppHost {
                     self.store.hardware_info = info;
                 }
                 WorkerEvent::TelemetryUpdated(snap) => {
-                    // 检测 AC/DC 电源边沿变化，若开启自动刷新率则执行切换。
+                    // 检测 AC/DC 电源边沿变化，若开启全套自动化则执行对应规则。
                     let curr_ac = snap.battery.ac_online;
                     if let (Some(prev), Some(curr)) = (self.last_ac_online, curr_ac)
                         && prev != curr
-                        && self.store.auto_refresh_on_power
+                        && self.store.power_auto_enabled
                     {
-                        let target_hz = if curr {
-                            self.store.ac_refresh_hz
+                        let (rule, label) = if curr {
+                            (self.store.ac_rule.clone(), "已接通电源")
                         } else {
-                            self.store.dc_refresh_hz
+                            (self.store.dc_rule.clone(), "已切换电池供电")
                         };
-                        let label = if curr { "已接通电源" } else { "已切换电池供电" };
-                        self.apply_refresh_rate(target_hz, Some(label));
+                        self.apply_power_scene_rule(rule, label, cx);
                     }
                     if curr_ac.is_some() {
                         self.last_ac_online = curr_ac;
@@ -555,6 +797,17 @@ impl AppHost {
                                 };
                                 if target_hz != self.store.display_refresh.current_hz {
                                     self.apply_refresh_rate(target_hz, Some("模式联动"));
+                                }
+                            }
+                            if self.store.sync_win_power_with_mode {
+                                let target_wp = match res.requested_mode {
+                                    PerfMode::Office => Some(WinPowerMode::BestPowerEfficiency),
+                                    PerfMode::Gaming => Some(WinPowerMode::Balanced),
+                                    PerfMode::Turbo => Some(WinPowerMode::BestPerformance),
+                                    PerfMode::Custom => None,
+                                };
+                                if let Some(wp) = target_wp {
+                                    self.apply_win_power_mode(wp, Some("模式联动"), cx);
                                 }
                             }
                         }
@@ -757,6 +1010,7 @@ pub struct MechrevoApp {
     pl1_slider: Entity<SliderState>,
     pl2_slider: Entity<SliderState>,
     pl4_slider: Entity<SliderState>,
+    brightness_slider: Entity<SliderState>,
     dragging_fan_idx: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -768,6 +1022,12 @@ impl MechrevoApp {
             .store
             .draft_pl
             .unwrap_or(PowerLimits { pl1: 65, pl2: 65, pl4: 100 });
+        let init_bright = host
+            .read(cx)
+            .store
+            .system_quick
+            .brightness_pct
+            .unwrap_or(70);
 
         let unlock_input = cx.new(|cx| InputState::new(window, cx).placeholder(UNLOCK_CONFIRMATION));
         let pl1_slider = cx.new(|_| {
@@ -791,9 +1051,38 @@ impl MechrevoApp {
                 .step(1.0)
                 .default_value(f32::from(init_pl.pl4))
         });
+        let brightness_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(100.0)
+                .step(1.0)
+                .default_value(f32::from(init_bright))
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.observe(&host, |_, _, cx| cx.notify()));
+
+        // 内屏亮度滑块：拖动中仅实时更新数值，松手时写入 WMI 避免频繁起进程。
+        let h_bri = host.clone();
+        subs.push(cx.subscribe(
+            &brightness_slider,
+            move |_this, _slider, ev: &SliderEvent, cx| match ev {
+                SliderEvent::Change(val) => {
+                    let v = val.end().round().clamp(0.0, 100.0) as u8;
+                    h_bri.update(cx, |host, cx| {
+                        host.store.system_quick.brightness_pct = Some(v);
+                        cx.notify();
+                    });
+                }
+                SliderEvent::Release(val) => {
+                    let v = val.end().round().clamp(0.0, 100.0) as u8;
+                    h_bri.update(cx, |host, cx| {
+                        host.apply_brightness(v, cx);
+                        cx.notify();
+                    });
+                }
+            },
+        ));
 
         for (which, slider) in [(1u8, &pl1_slider), (2u8, &pl2_slider), (4u8, &pl4_slider)] {
             let h = host.clone();
@@ -838,6 +1127,7 @@ impl MechrevoApp {
             pl1_slider,
             pl2_slider,
             pl4_slider,
+            brightness_slider,
             dragging_fan_idx: None,
             _subscriptions: subs,
         }
@@ -859,18 +1149,36 @@ impl MechrevoApp {
 impl Render for MechrevoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let host_entity = self.host.clone();
-        // 同步 PL 滑块位置（避免与下方 `store_ref` 借用冲突）。
+        // 同步 PL / 亮度滑块位置（先拷贝值避免与下方 `cx` 可变借用冲突）。
         {
-            let st = &self.host.read(cx).store;
-            if st.active_tab == NavTab::Performance
-                && st.perf_subtab == PerfSubTab::ModesAndPower
-                && let Some(pl) = st.draft_pl
+            let (tab, subtab, draft_pl, bri_opt) = {
+                let st = &self.host.read(cx).store;
+                (
+                    st.active_tab,
+                    st.perf_subtab,
+                    st.draft_pl,
+                    st.system_quick.brightness_pct,
+                )
+            };
+            if tab == NavTab::Performance
+                && subtab == PerfSubTab::ModesAndPower
+                && let Some(pl) = draft_pl
             {
                 let cur1 = self.pl1_slider.read(cx).value().end().round() as u8;
                 let cur2 = self.pl2_slider.read(cx).value().end().round() as u8;
                 let cur4 = self.pl4_slider.read(cx).value().end().round() as u8;
                 if (cur1, cur2, cur4) != (pl.pl1, pl.pl2, pl.pl4) {
                     self.sync_pl_sliders(pl, window, cx);
+                }
+            }
+            if tab == NavTab::DisplayGpu
+                && let Some(bri) = bri_opt
+            {
+                let cur_b = self.brightness_slider.read(cx).value().end().round() as u8;
+                if cur_b != bri {
+                    self.brightness_slider.update(cx, |s, cx| {
+                        s.set_value(SliderValue::Single(f32::from(bri)), window, cx);
+                    });
                 }
             }
         }
@@ -990,11 +1298,18 @@ impl Render for MechrevoApp {
                             host.store.active_tab = tab;
                             host.save_prefs();
                             match tab {
+                                NavTab::Performance => {
+                                    host.refresh_power_ctl(cx);
+                                }
                                 NavTab::DisplayGpu => {
                                     host.store.display_refresh =
                                         display::query_display_refresh(host.store.is_mock);
                                     host.store.color_profile =
                                         color_profile::query_color_profile(host.store.is_mock);
+                                    host.refresh_system_quick(cx);
+                                }
+                                NavTab::KeyboardQuick => {
+                                    host.refresh_system_quick(cx);
                                 }
                                 NavTab::Settings => {
                                     if !host.store.is_mock {
@@ -1318,6 +1633,17 @@ impl Render for MechrevoApp {
                                 host.store.discard_pl_draft();
                                 cx.notify();
                             }
+                            PerfAction::SetCpuBoost(mode) => {
+                                host.apply_cpu_boost(mode, cx);
+                            }
+                            PerfAction::SetWinPowerMode(mode) => {
+                                host.apply_win_power_mode(mode, None, cx);
+                            }
+                            PerfAction::ToggleSyncWinPower(val) => {
+                                host.store.sync_win_power_with_mode = val;
+                                host.save_prefs();
+                                cx.notify();
+                            }
                             PerfAction::ApplyProfile(id) => {
                                 host.apply_profile(&id);
                                 cx.notify();
@@ -1346,11 +1672,25 @@ impl Render for MechrevoApp {
                             FanCurveAction::LoadRefIntoDraft => {
                                 let table = default_fan_table(host.store.draft_fan.ref_mode);
                                 host.store.draft_fan.apply_table(&table);
+                                host.store.fan_preset_idx = None;
                                 host.store.push_toast(
                                     ToastLevel::Info,
                                     format!(
                                         "已载入 {:?} 官方参考表到草稿",
                                         host.store.draft_fan.ref_mode
+                                    ),
+                                );
+                                cx.notify();
+                            }
+                            FanCurveAction::ApplyPreset(preset) => {
+                                let table = preset_fan_table(preset);
+                                host.store.draft_fan.apply_table(&table);
+                                host.store.fan_preset_idx = Some(preset.index());
+                                host.store.push_toast(
+                                    ToastLevel::Info,
+                                    format!(
+                                        "已载入「{}」预设至草稿，点击「写入双风扇表」生效",
+                                        preset.label()
                                     ),
                                 );
                                 cx.notify();
@@ -1438,59 +1778,70 @@ impl Render for MechrevoApp {
             }
             NavTab::DisplayGpu => {
                 let h = host_entity.clone();
-                render_display_gpu(store_ref, &palette, move |act, cx| {
-                    h.update(cx, |host, cx| match act {
-                        DisplayGpuAction::SetRefreshRate(hz) => {
-                            host.apply_refresh_rate(hz, None);
-                            cx.notify();
-                        }
-                        DisplayGpuAction::ToggleAutoRefreshOnPower(val) => {
-                            host.store.auto_refresh_on_power = val;
-                            host.save_prefs();
-                            cx.notify();
-                        }
-                        DisplayGpuAction::ToggleSyncRefreshWithMode(val) => {
-                            host.store.sync_refresh_with_mode = val;
-                            host.save_prefs();
-                            cx.notify();
-                        }
-                        DisplayGpuAction::ApplyOemColorProfile => {
-                            match color_profile::apply_oem_color_profile(host.store.is_mock) {
-                                Ok(st) => {
-                                    host.store.color_profile = st;
-                                    host.store.push_toast(
-                                        ToastLevel::Success,
-                                        "已应用原厂出厂 ICC 色彩校色",
-                                    );
-                                }
-                                Err(err) => {
-                                    host.store.push_toast(ToastLevel::Error, err);
-                                }
+                render_display_gpu(
+                    store_ref,
+                    &self.brightness_slider,
+                    &palette,
+                    move |act, cx| {
+                        h.update(cx, |host, cx| match act {
+                            DisplayGpuAction::SetRefreshRate(hz) => {
+                                host.apply_refresh_rate(hz, None);
+                                cx.notify();
                             }
-                            cx.notify();
-                        }
-                        DisplayGpuAction::RestoreStandardColorProfile => {
-                            match color_profile::restore_standard_color_profile(host.store.is_mock)
-                            {
-                                Ok(st) => {
-                                    host.store.color_profile = st;
-                                    host.store.push_toast(
-                                        ToastLevel::Info,
-                                        "已恢复 Windows 标准色彩配置",
-                                    );
-                                }
-                                Err(err) => {
-                                    host.store.push_toast(ToastLevel::Error, err);
-                                }
+                            DisplayGpuAction::SetBrightness(pct) => {
+                                host.apply_brightness(pct, cx);
+                                cx.notify();
                             }
-                            cx.notify();
-                        }
-                        DisplayGpuAction::TriggerDgpuCycle => {
-                            host.trigger_dgpu_cycle(cx);
-                            cx.notify();
-                        }
-                    });
-                })
+                            DisplayGpuAction::ToggleAutoRefreshOnPower(val) => {
+                                host.store.auto_refresh_on_power = val;
+                                host.store.power_auto_enabled = val;
+                                host.save_prefs();
+                                cx.notify();
+                            }
+                            DisplayGpuAction::ToggleSyncRefreshWithMode(val) => {
+                                host.store.sync_refresh_with_mode = val;
+                                host.save_prefs();
+                                cx.notify();
+                            }
+                            DisplayGpuAction::ApplyOemColorProfile => {
+                                match color_profile::apply_oem_color_profile(host.store.is_mock) {
+                                    Ok(st) => {
+                                        host.store.color_profile = st;
+                                        host.store.push_toast(
+                                            ToastLevel::Success,
+                                            "已应用原厂出厂 ICC 色彩校色",
+                                        );
+                                    }
+                                    Err(err) => {
+                                        host.store.push_toast(ToastLevel::Error, err);
+                                    }
+                                }
+                                cx.notify();
+                            }
+                            DisplayGpuAction::RestoreStandardColorProfile => {
+                                match color_profile::restore_standard_color_profile(
+                                    host.store.is_mock,
+                                ) {
+                                    Ok(st) => {
+                                        host.store.color_profile = st;
+                                        host.store.push_toast(
+                                            ToastLevel::Info,
+                                            "已恢复 Windows 标准色彩配置",
+                                        );
+                                    }
+                                    Err(err) => {
+                                        host.store.push_toast(ToastLevel::Error, err);
+                                    }
+                                }
+                                cx.notify();
+                            }
+                            DisplayGpuAction::TriggerDgpuCycle => {
+                                host.trigger_dgpu_cycle(cx);
+                                cx.notify();
+                            }
+                        });
+                    },
+                )
             }
             NavTab::KeyboardQuick => {
                 let h = host_entity.clone();
@@ -1514,6 +1865,19 @@ impl Render for MechrevoApp {
                             }
                             cx.notify();
                         }
+                        KeyboardQuickAction::SetRadio { target, on } => {
+                            host.apply_radio(target, on, cx);
+                        }
+                        KeyboardQuickAction::SetMicMuted(muted) => {
+                            host.apply_mic_muted(muted, cx);
+                        }
+                        KeyboardQuickAction::OpenTouchpadSettings => {
+                            match system_quick::open_touchpad_settings(host.store.is_mock) {
+                                Ok(msg) => host.store.push_toast(ToastLevel::Info, msg),
+                                Err(err) => host.store.push_toast(ToastLevel::Error, err),
+                            }
+                            cx.notify();
+                        }
                     });
                 })
             }
@@ -1530,6 +1894,40 @@ impl Render for MechrevoApp {
                         BatteryPowerAction::ToggleAutoRestore(val) => {
                             host.store.auto_restore_battery_mode = val;
                             host.save_prefs();
+                            cx.notify();
+                        }
+                        BatteryPowerAction::TogglePowerAuto(val) => {
+                            host.store.power_auto_enabled = val;
+                            host.store.auto_refresh_on_power = val;
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        BatteryPowerAction::SelectRuleTab(tab) => {
+                            host.store.power_rule_tab = tab;
+                            cx.notify();
+                        }
+                        BatteryPowerAction::UpdateRule { is_ac, rule } => {
+                            if is_ac {
+                                host.store.ac_rule = rule;
+                            } else {
+                                host.store.dc_rule = rule;
+                            }
+                            host.save_prefs();
+                            cx.notify();
+                        }
+                        BatteryPowerAction::ApplyCurrentRuleNow => {
+                            let ac = host
+                                .store
+                                .telemetry
+                                .as_ref()
+                                .and_then(|t| t.battery.ac_online)
+                                .unwrap_or(true);
+                            let (rule, label) = if ac {
+                                (host.store.ac_rule.clone(), "测试应用 AC 规则")
+                            } else {
+                                (host.store.dc_rule.clone(), "测试应用 DC 规则")
+                            };
+                            host.apply_power_scene_rule(rule, label, cx);
                             cx.notify();
                         }
                     });

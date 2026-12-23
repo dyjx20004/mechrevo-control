@@ -4,18 +4,25 @@ use gpui::{
     AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
     linear_gradient, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::switch::Switch;
+use gpui_component::{Icon, Sizable as _};
 use gpui_kit_assets::IconName;
-use hw_core::registers::BatteryMode;
+use hw_core::registers::{BatteryMode, PerfMode};
 
 use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
+use crate::power_ctl::{CpuBoostMode, WinPowerMode};
 use crate::state::{AppStore, battery_mode_label};
-use crate::theme::{MONO_FONT_FAMILY, Palette};
+use crate::theme::{MONO_FONT_FAMILY, Palette, PowerSceneRule};
 
 pub enum BatteryPowerAction {
     SetMode(BatteryMode),
     ToggleAutoRestore(bool),
+    TogglePowerAuto(bool),
+    SelectRuleTab(usize),
+    UpdateRule { is_ac: bool, rule: PowerSceneRule },
+    ApplyCurrentRuleNow,
 }
 
 pub fn render_battery_power<F>(store: &AppStore, palette: &Palette, on_action: F) -> AnyElement
@@ -193,7 +200,7 @@ where
     };
 
     let cb = on_action.clone();
-    let auto_cb = on_action;
+    let auto_cb = on_action.clone();
     let saved_hint = match store.saved_battery_mode {
         Some(m) => format!("已记住：{}", battery_mode_label(m)),
         None => "切换一次策略即自动记住".to_string(),
@@ -275,12 +282,306 @@ where
                 .child(policy_advice),
         );
 
+    // 03 / 插电与拔电自动化
+    let is_ac_tab = store.power_rule_tab == 0;
+    let rule = if is_ac_tab {
+        store.ac_rule.clone()
+    } else {
+        store.dc_rule.clone()
+    };
+    let auto_toggle_cb = on_action.clone();
+    let tab_cb = on_action.clone();
+    let test_cb = on_action.clone();
+
+    let perf_opts = [
+        None,
+        Some(PerfMode::Office),
+        Some(PerfMode::Gaming),
+        Some(PerfMode::Turbo),
+        Some(PerfMode::Custom),
+    ];
+    let perf_idx = perf_opts
+        .iter()
+        .position(|p| *p == rule.perf_mode)
+        .unwrap_or(0);
+    let r_perf = rule.clone();
+    let cb_perf = on_action.clone();
+
+    let hz_opts = [None, Some(60u32), Some(120u32), Some(240u32)];
+    let hz_idx = hz_opts
+        .iter()
+        .position(|h| *h == rule.refresh_hz)
+        .unwrap_or(0);
+    let r_hz = rule.clone();
+    let cb_hz = on_action.clone();
+
+    let kb_opts = [None, Some(true), Some(false)];
+    let kb_idx = kb_opts
+        .iter()
+        .position(|k| *k == rule.keyboard_on)
+        .unwrap_or(0);
+    let r_kb = rule.clone();
+    let cb_kb = on_action.clone();
+
+    let boost_opts = [
+        None,
+        Some(CpuBoostMode::Disabled),
+        Some(CpuBoostMode::EfficientAggressive),
+        Some(CpuBoostMode::Aggressive),
+    ];
+    let boost_idx = boost_opts
+        .iter()
+        .position(|b| *b == rule.cpu_boost)
+        .unwrap_or(0);
+    let r_boost = rule.clone();
+    let cb_boost = on_action.clone();
+
+    let wp_opts = [
+        None,
+        Some(WinPowerMode::BestPowerEfficiency),
+        Some(WinPowerMode::Balanced),
+        Some(WinPowerMode::BestPerformance),
+    ];
+    let wp_idx = wp_opts
+        .iter()
+        .position(|w| *w == rule.win_power_mode)
+        .unwrap_or(0);
+    let r_wp = rule.clone();
+    let cb_wp = on_action;
+
+    let rule_disabled = !store.power_auto_enabled;
+    let power_auto_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(section_header(
+            "03",
+            "插电与拔电自动化",
+            Some(
+                Switch::new("bat-power-auto-switch")
+                    .checked(store.power_auto_enabled)
+                    .label(if store.power_auto_enabled {
+                        "已开启自动切换"
+                    } else {
+                        "已关闭"
+                    })
+                    .on_change(move |checked, _, cx| {
+                        auto_toggle_cb(BatteryPowerAction::TogglePowerAuto(*checked), cx);
+                    })
+                    .into_any_element(),
+            ),
+            palette,
+        ))
+        .child(div().w(px(300.)).child(segmented_slider(
+            "bat-rule-tab-seg",
+            vec![
+                SegmentOption::new("插电时 (AC)").with_icon(IconName::Zap),
+                SegmentOption::new("拔电时 (DC)").with_icon(IconName::BatteryMedium),
+            ],
+            usize::from(!is_ac_tab),
+            false,
+            palette,
+            move |idx, cx| tab_cb(BatteryPowerAction::SelectRuleTab(idx), cx),
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(rule_row(
+                    "性能模式",
+                    segmented_slider(
+                        "bat-rule-perf-seg",
+                        vec![
+                            SegmentOption::new("保持不变"),
+                            SegmentOption::new("办公"),
+                            SegmentOption::new("均衡"),
+                            SegmentOption::new("狂暴"),
+                            SegmentOption::new("自定义"),
+                        ],
+                        perf_idx,
+                        rule_disabled,
+                        palette,
+                        move |idx, cx| {
+                            let mut next = r_perf.clone();
+                            next.perf_mode = perf_opts.get(idx).copied().flatten();
+                            cb_perf(
+                                BatteryPowerAction::UpdateRule {
+                                    is_ac: is_ac_tab,
+                                    rule: next,
+                                },
+                                cx,
+                            );
+                        },
+                    ),
+                    palette,
+                ))
+                .child(rule_row(
+                    "屏幕刷新率",
+                    segmented_slider(
+                        "bat-rule-hz-seg",
+                        vec![
+                            SegmentOption::new("保持不变"),
+                            SegmentOption::new("60 Hz"),
+                            SegmentOption::new("120 Hz"),
+                            SegmentOption::new("240 Hz"),
+                        ],
+                        hz_idx,
+                        rule_disabled,
+                        palette,
+                        move |idx, cx| {
+                            let mut next = r_hz.clone();
+                            next.refresh_hz = hz_opts.get(idx).copied().flatten();
+                            cb_hz(
+                                BatteryPowerAction::UpdateRule {
+                                    is_ac: is_ac_tab,
+                                    rule: next,
+                                },
+                                cx,
+                            );
+                        },
+                    ),
+                    palette,
+                ))
+                .child(rule_row(
+                    "键盘背光",
+                    segmented_slider(
+                        "bat-rule-kb-seg",
+                        vec![
+                            SegmentOption::new("保持不变"),
+                            SegmentOption::new("开启"),
+                            SegmentOption::new("关闭"),
+                        ],
+                        kb_idx,
+                        rule_disabled,
+                        palette,
+                        move |idx, cx| {
+                            let mut next = r_kb.clone();
+                            next.keyboard_on = kb_opts.get(idx).copied().flatten();
+                            cb_kb(
+                                BatteryPowerAction::UpdateRule {
+                                    is_ac: is_ac_tab,
+                                    rule: next,
+                                },
+                                cx,
+                            );
+                        },
+                    ),
+                    palette,
+                ))
+                .child(rule_row(
+                    "CPU 睿频",
+                    segmented_slider(
+                        "bat-rule-boost-seg",
+                        vec![
+                            SegmentOption::new("保持不变"),
+                            SegmentOption::new("关闭"),
+                            SegmentOption::new("高效积极"),
+                            SegmentOption::new("积极满血"),
+                        ],
+                        boost_idx,
+                        rule_disabled,
+                        palette,
+                        move |idx, cx| {
+                            let mut next = r_boost.clone();
+                            next.cpu_boost = boost_opts.get(idx).copied().flatten();
+                            cb_boost(
+                                BatteryPowerAction::UpdateRule {
+                                    is_ac: is_ac_tab,
+                                    rule: next,
+                                },
+                                cx,
+                            );
+                        },
+                    ),
+                    palette,
+                ))
+                .child(rule_row(
+                    "Windows 电源模式",
+                    segmented_slider(
+                        "bat-rule-wp-seg",
+                        vec![
+                            SegmentOption::new("保持不变"),
+                            SegmentOption::new("最佳能效"),
+                            SegmentOption::new("平衡"),
+                            SegmentOption::new("最佳性能"),
+                        ],
+                        wp_idx,
+                        rule_disabled,
+                        palette,
+                        move |idx, cx| {
+                            let mut next = r_wp.clone();
+                            next.win_power_mode = wp_opts.get(idx).copied().flatten();
+                            cb_wp(
+                                BatteryPowerAction::UpdateRule {
+                                    is_ac: is_ac_tab,
+                                    rule: next,
+                                },
+                                cx,
+                            );
+                        },
+                    ),
+                    palette,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .pt(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(palette.fg_subtle)
+                        .child(Icon::new(IconName::Info).size(px(13.)).text_color(palette.fg_subtle))
+                        .child("刷新率 / 睿频 / Windows 电源模式直接生效；性能模式与键盘背光需解锁控制后联动。"),
+                )
+                .child(
+                    Button::new("bat-rule-test-now")
+                        .secondary()
+                        .small()
+                        .label("立即测试应用当前状态规则")
+                        .on_click(move |_, _, cx| test_cb(BatteryPowerAction::ApplyCurrentRuleNow, cx)),
+                ),
+        );
+
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .child(health_card)
         .child(policy_card)
+        .child(power_auto_card)
+        .into_any_element()
+}
+
+fn rule_row(label: &'static str, control: AnyElement, palette: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .child(
+            div()
+                .w(px(120.))
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.fg_muted)
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(control))
         .into_any_element()
 }
 

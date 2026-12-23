@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::color_profile::ColorProfileState;
 use crate::components::osd::OsdState;
 use crate::display::DisplayRefreshState;
+use crate::power_ctl::PowerControlState;
 use crate::profiles::UserProfile;
-use crate::theme::{UiSkin, UiThemeMode, default_ambient_glow};
+use crate::system_quick::SystemQuickState;
+use crate::theme::{PowerSceneRule, UiSkin, UiThemeMode, default_ambient_glow};
 
 pub const HISTORY_CAPACITY: usize = 60;
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
@@ -295,6 +297,14 @@ pub struct AppStore {
     pub ac_refresh_hz: u32,
     pub dc_refresh_hz: u32,
     pub sync_refresh_with_mode: bool,
+    pub sync_win_power_with_mode: bool,
+    pub power_auto_enabled: bool,
+    pub ac_rule: PowerSceneRule,
+    pub dc_rule: PowerSceneRule,
+    pub power_rule_tab: usize,
+    pub power_ctl: PowerControlState,
+    pub system_quick: SystemQuickState,
+    pub fan_preset_idx: Option<usize>,
     pub autostart_enabled: bool,
 
     pub perf_subtab: PerfSubTab,
@@ -363,6 +373,14 @@ impl AppStore {
             ac_refresh_hz: 240,
             dc_refresh_hz: 60,
             sync_refresh_with_mode: false,
+            sync_win_power_with_mode: false,
+            power_auto_enabled: false,
+            ac_rule: PowerSceneRule::default_ac(),
+            dc_rule: PowerSceneRule::default_dc(),
+            power_rule_tab: 0,
+            power_ctl: PowerControlState::default(),
+            system_quick: SystemQuickState::default(),
+            fan_preset_idx: None,
             autostart_enabled: false,
             perf_subtab: PerfSubTab::ModesAndPower,
             geek_mode: false,

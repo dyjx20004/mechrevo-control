@@ -1,18 +1,22 @@
 //! 显示与显卡视图：分段胶囊滑块（刷新率 / 色彩校色）+ dGPU 周期。
 
-use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{AnyElement, App, Entity, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::slider::{Slider, SliderState};
 use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit_assets::IconName;
 
-use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
+use crate::components::segmented_slider::{
+    SegmentOption, section_header, segmented_slider, stepper_pill,
+};
 use crate::components::{BadgeTone, protocol_badge};
 use crate::state::AppStore;
 use crate::theme::{MONO_FONT_FAMILY, Palette};
 
 pub enum DisplayGpuAction {
     SetRefreshRate(u32),
+    SetBrightness(u8),
     ToggleAutoRefreshOnPower(bool),
     ToggleSyncRefreshWithMode(bool),
     ApplyOemColorProfile,
@@ -20,7 +24,12 @@ pub enum DisplayGpuAction {
     TriggerDgpuCycle,
 }
 
-pub fn render_display_gpu<F>(store: &AppStore, palette: &Palette, on_action: F) -> AnyElement
+pub fn render_display_gpu<F>(
+    store: &AppStore,
+    brightness_slider: &Entity<SliderState>,
+    palette: &Palette,
+    on_action: F,
+) -> AnyElement
 where
     F: Fn(DisplayGpuAction, &mut App) + Clone + 'static,
 {
@@ -127,7 +136,83 @@ where
                 ),
         );
 
-    // 02 / 出厂色彩校色
+    // 02 / 内屏亮度
+    let cur_bright = store.system_quick.brightness_pct.unwrap_or(70).min(100);
+    let bright_avail = store.system_quick.brightness_pct.is_some() || store.is_mock;
+    let b_dec_cb = on_action.clone();
+    let b_inc_cb = on_action.clone();
+    let b_seg_cb = on_action.clone();
+    let bright_presets = [25u8, 50, 75, 100];
+    let b_idx = bright_presets
+        .iter()
+        .position(|&p| p == cur_bright)
+        .unwrap_or_else(|| {
+            bright_presets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| p.abs_diff(cur_bright))
+                .map(|(i, _)| i)
+                .unwrap_or(2)
+        });
+
+    let brightness_card = div()
+        .w_full()
+        .p(px(20.))
+        .rounded(px(palette.card_radius))
+        .bg(palette.card)
+        .border_1()
+        .border_color(palette.border)
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(section_header(
+            "02",
+            "内屏亮度",
+            Some(stepper_pill(
+                "dg-bright-step",
+                format!("{cur_bright}%"),
+                bright_avail && cur_bright > 0,
+                bright_avail && cur_bright < 100,
+                palette,
+                move |cx| {
+                    b_dec_cb(
+                        DisplayGpuAction::SetBrightness(cur_bright.saturating_sub(5)),
+                        cx,
+                    )
+                },
+                move |cx| {
+                    b_inc_cb(
+                        DisplayGpuAction::SetBrightness((cur_bright + 5).min(100)),
+                        cx,
+                    )
+                },
+            )),
+            palette,
+        ))
+        .child(
+            div()
+                .px(px(6.))
+                .child(Slider::new(brightness_slider).horizontal()),
+        )
+        .child(segmented_slider(
+            "dg-bright-seg",
+            vec![
+                SegmentOption::new("25%").with_icon(IconName::SunMedium),
+                SegmentOption::new("50%").with_icon(IconName::SunMedium),
+                SegmentOption::new("75%").with_icon(IconName::Sun),
+                SegmentOption::new("100%").with_icon(IconName::Sun),
+            ],
+            b_idx,
+            !bright_avail,
+            palette,
+            move |idx, cx| {
+                if let Some(&pct) = bright_presets.get(idx) {
+                    b_seg_cb(DisplayGpuAction::SetBrightness(pct), cx);
+                }
+            },
+        ));
+
+    // 03 / 出厂色彩校色
     let cp = &store.color_profile;
     let oem_found = cp.oem_icc_path.is_some();
     let oem_name = cp
@@ -157,7 +242,7 @@ where
         .flex_col()
         .gap(px(12.))
         .child(section_header(
-            "02",
+            "03",
             "出厂色彩校色",
             Some(if cp.oem_active {
                 protocol_badge("原厂已启用", BadgeTone::Success, palette)
@@ -194,7 +279,7 @@ where
                 .child("仅修改当前用户色彩配置，随时可一键切回 Windows 标准 sRGB。"),
         );
 
-    // 03 / 独立显卡控制
+    // 04 / 独立显卡控制
     let tel = store.telemetry.as_ref();
     let gpu_online = tel.is_some_and(|t| t.nvml.available);
     let gpu_state_text = if gpu_online {
@@ -226,7 +311,7 @@ where
         .flex_col()
         .gap(px(12.))
         .child(section_header(
-            "03",
+            "04",
             "独立显卡控制 (RTX 4060)",
             Some(protocol_badge(
                 if gpu_online { "活跃" } else { "休眠" },
@@ -271,6 +356,7 @@ where
         .flex_col()
         .gap(px(14.))
         .child(refresh_card)
+        .child(brightness_card)
         .child(div().flex().gap(px(14.)).child(color_card).child(dgpu_card))
         .into_any_element()
 }

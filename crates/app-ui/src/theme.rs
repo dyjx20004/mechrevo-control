@@ -11,6 +11,7 @@ use gpui_component::{Theme, ThemeMode};
 use hw_core::registers::{BatteryMode, PerfMode};
 use serde::{Deserialize, Serialize};
 
+use crate::power_ctl::{CpuBoostMode, WinPowerMode};
 use crate::state::NavTab;
 
 pub const UI_FONT_FAMILY: &str = "Microsoft YaHei UI";
@@ -515,6 +516,45 @@ pub fn apply_to_gpui(skin: UiSkin, mode: UiThemeMode, ambient_glow: u8, cx: &mut
     });
 }
 
+/// 插电 / 拔电自动化单侧规则（`None` = 切换时保持不变）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerSceneRule {
+    pub perf_mode: Option<PerfMode>,
+    pub refresh_hz: Option<u32>,
+    pub keyboard_on: Option<bool>,
+    pub cpu_boost: Option<CpuBoostMode>,
+    pub win_power_mode: Option<WinPowerMode>,
+}
+
+impl Default for PowerSceneRule {
+    fn default() -> Self {
+        Self::default_ac()
+    }
+}
+
+impl PowerSceneRule {
+    pub const fn default_ac() -> Self {
+        Self {
+            perf_mode: Some(PerfMode::Gaming),
+            refresh_hz: Some(240),
+            keyboard_on: Some(true),
+            cpu_boost: Some(CpuBoostMode::EfficientAggressive),
+            win_power_mode: Some(WinPowerMode::Balanced),
+        }
+    }
+
+    pub const fn default_dc() -> Self {
+        Self {
+            perf_mode: Some(PerfMode::Office),
+            refresh_hz: Some(60),
+            keyboard_on: Some(false),
+            cpu_boost: Some(CpuBoostMode::Disabled),
+            win_power_mode: Some(WinPowerMode::BestPowerEfficiency),
+        }
+    }
+}
+
 /// 持久化至 `%APPDATA%\mechrevo-control\ui.json` 的用户界面偏好。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -530,6 +570,12 @@ pub struct UiPrefs {
     pub ac_refresh_hz: u32,
     pub dc_refresh_hz: u32,
     pub sync_refresh_with_mode: bool,
+    pub sync_win_power_with_mode: bool,
+    pub power_auto_enabled: Option<bool>,
+    #[serde(default = "PowerSceneRule::default_ac")]
+    pub ac_rule: PowerSceneRule,
+    #[serde(default = "PowerSceneRule::default_dc")]
+    pub dc_rule: PowerSceneRule,
     pub geek_mode: bool,
     pub osd_enabled: bool,
     pub quick_unlock_mode: bool,
@@ -551,6 +597,10 @@ impl Default for UiPrefs {
             ac_refresh_hz: 240,
             dc_refresh_hz: 60,
             sync_refresh_with_mode: false,
+            sync_win_power_with_mode: false,
+            power_auto_enabled: None,
+            ac_rule: PowerSceneRule::default_ac(),
+            dc_rule: PowerSceneRule::default_dc(),
             geek_mode: false,
             osd_enabled: true,
             quick_unlock_mode: true,
@@ -561,6 +611,11 @@ impl Default for UiPrefs {
 }
 
 impl UiPrefs {
+    /// 获取有效 AC/DC 自动化总开关（首次迁移自动继承旧 `auto_refresh_on_power`）。
+    pub fn effective_power_auto_enabled(&self) -> bool {
+        self.power_auto_enabled.unwrap_or(self.auto_refresh_on_power)
+    }
+
     pub fn path() -> Option<PathBuf> {
         let base = std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -577,6 +632,12 @@ impl UiPrefs {
         };
         let mut prefs: Self = serde_json::from_str(&content).unwrap_or_default();
         prefs.ambient_glow = normalize_ambient_glow(prefs.ambient_glow);
+        // 兼容旧版只配置了 `auto_refresh_on_power / ac_refresh_hz / dc_refresh_hz` 的 ui.json。
+        if prefs.power_auto_enabled.is_none() {
+            prefs.power_auto_enabled = Some(prefs.auto_refresh_on_power);
+            prefs.ac_rule.refresh_hz = Some(prefs.ac_refresh_hz);
+            prefs.dc_rule.refresh_hz = Some(prefs.dc_refresh_hz);
+        }
         prefs
     }
 
@@ -622,10 +683,28 @@ mod tests {
         let mut prefs = UiPrefs::default();
         prefs.saved_battery_mode = Some(BatteryMode::Low);
         prefs.auto_restore_battery_mode = false;
+        prefs.power_auto_enabled = Some(true);
+        prefs.sync_win_power_with_mode = true;
+        prefs.ac_rule.perf_mode = Some(PerfMode::Turbo);
+        prefs.dc_rule.cpu_boost = Some(CpuBoostMode::Disabled);
         let json = serde_json::to_string(&prefs).unwrap();
         let parsed: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.saved_battery_mode, Some(BatteryMode::Low));
         assert!(!parsed.auto_restore_battery_mode);
+        assert!(parsed.effective_power_auto_enabled());
+        assert!(parsed.sync_win_power_with_mode);
+        assert_eq!(parsed.ac_rule.perf_mode, Some(PerfMode::Turbo));
+        assert_eq!(parsed.dc_rule.cpu_boost, Some(CpuBoostMode::Disabled));
+    }
+
+    #[test]
+    fn power_scene_rule_defaults_and_legacy_migration() {
+        let legacy = r#"{"auto_refresh_on_power":true,"ac_refresh_hz":120,"dc_refresh_hz":60}"#;
+        let prefs: UiPrefs = serde_json::from_str(legacy).unwrap();
+        assert!(prefs.effective_power_auto_enabled());
+        assert!(!prefs.sync_win_power_with_mode);
+        assert_eq!(prefs.ac_rule, PowerSceneRule::default_ac());
+        assert_eq!(prefs.dc_rule, PowerSceneRule::default_dc());
     }
 
     #[test]

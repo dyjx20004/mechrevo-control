@@ -10,8 +10,10 @@ mod conflict_killer;
 mod dgpu;
 mod display;
 mod mock_gpu;
+mod power_ctl;
 mod profiles;
 mod state;
+mod system_quick;
 mod theme;
 mod tray;
 mod views;
@@ -37,6 +39,7 @@ gpui_kit_assets::icon_assets!(
         BatteryFull,
         BatteryLow,
         BatteryMedium,
+        Bluetooth,
         Check,
         ChevronDown,
         ChevronLeft,
@@ -62,20 +65,26 @@ gpui_kit_assets::icon_assets!(
         Lock,
         LockOpen,
         MemoryStick,
+        Mic,
+        MicOff,
         Monitor,
         Moon,
+        MousePointer,
         Palette,
         Power,
         RefreshCw,
         RotateCw,
         Settings2,
+        ShieldAlert,
         ShieldCheck,
         SlidersHorizontal,
         Sparkles,
         Sun,
+        SunMedium,
         Terminal,
         Thermometer,
         TriangleAlert,
+        Wifi,
         Wrench,
         Zap,
     ]
