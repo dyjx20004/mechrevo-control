@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use hw_core::registers::{
-    DualFanTable, FanCurve, PerfMode, PowerLimits, PresetMode, default_fan_table,
+    BatteryMode, DualFanTable, FanCurve, PerfMode, PowerLimits, PresetMode, default_fan_table,
     default_power_limits,
 };
 use hw_core::{
@@ -301,6 +301,8 @@ pub struct AppStore {
     pub geek_mode: bool,
     pub osd_enabled: bool,
     pub quick_unlock_mode: bool,
+    pub saved_battery_mode: Option<BatteryMode>,
+    pub auto_restore_battery_mode: bool,
     pub manual_unlock_shown: bool,
     pub advanced_diag_open: bool,
 
@@ -366,6 +368,8 @@ impl AppStore {
             geek_mode: false,
             osd_enabled: true,
             quick_unlock_mode: true,
+            saved_battery_mode: None,
+            auto_restore_battery_mode: true,
             manual_unlock_shown: false,
             advanced_diag_open: false,
             hardware_info: SystemHardwareInfo::default(),
@@ -539,6 +543,39 @@ pub fn effective_pl_for_draft(state: &DeviceState) -> PowerLimits {
         };
     }
     default_power_limits(preset)
+}
+
+/// 充电保护策略中文标签。
+pub const fn battery_mode_label(mode: BatteryMode) -> &'static str {
+    match mode {
+        BatteryMode::High => "长效满电",
+        BatteryMode::Middle => "平衡护电",
+        BatteryMode::Low => "工作站养护",
+    }
+}
+
+/// 判定启动首轮是否需要一次性自动恢复用户保存的充电保护策略（`0x07A6`）。
+pub fn should_auto_restore_battery_mode(
+    auto_restore: bool,
+    saved: Option<BatteryMode>,
+    health: &HealthSnapshot,
+    state: &DeviceState,
+) -> Option<BatteryMode> {
+    if !auto_restore {
+        return None;
+    }
+    let target = saved?;
+    if !health.driver_ok
+        || health.project_id != Some(0x19)
+        || !health.conflicts.is_empty()
+        || !health.write_capable
+    {
+        return None;
+    }
+    if state.battery_mode == Some(target) {
+        return None;
+    }
+    Some(target)
 }
 
 pub fn format_hotkey_event(event: HotkeyEvent) -> &'static str {
@@ -749,6 +786,67 @@ mod tests {
                 pl2: 65,
                 pl4: 100
             })
+        );
+    }
+
+    #[test]
+    fn auto_restore_battery_mode_checks_safety_gates() {
+        let mut health = HealthSnapshot {
+            status: "ok".to_string(),
+            mode: "live".to_string(),
+            driver_ok: true,
+            nvml_ok: true,
+            project_id: Some(0x19),
+            read_only: true,
+            write_capable: true,
+            conflicts: Vec::new(),
+            error: None,
+        };
+        let mut state = sample_state(65, 65, 100, false);
+        state.battery_mode = Some(BatteryMode::High);
+
+        // 正常条件：需要从 High 恢复为 Low
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::Low), &health, &state),
+            Some(BatteryMode::Low)
+        );
+        // 关闭开关或未保存策略时不恢复
+        assert_eq!(
+            should_auto_restore_battery_mode(false, Some(BatteryMode::Low), &health, &state),
+            None
+        );
+        assert_eq!(
+            should_auto_restore_battery_mode(true, None, &health, &state),
+            None
+        );
+        // 当前已经一致时不重复写 EC
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::High), &health, &state),
+            None
+        );
+        // 任一安全门禁不满足时禁止恢复
+        health.conflicts = vec!["GCUService.exe".to_string()];
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::Low), &health, &state),
+            None
+        );
+        health.conflicts.clear();
+        health.write_capable = false;
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::Low), &health, &state),
+            None
+        );
+        health.write_capable = true;
+        health.project_id = Some(0x20);
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::Low), &health, &state),
+            None
+        );
+        health.project_id = Some(0x19);
+        health.driver_ok = false;
+        assert_eq!(
+            should_auto_restore_battery_mode(true, Some(BatteryMode::Low), &health, &state),
+            None
         );
     }
 }

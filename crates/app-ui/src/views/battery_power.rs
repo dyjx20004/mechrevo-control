@@ -4,17 +4,23 @@ use gpui::{
     AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, div, linear_color_stop,
     linear_gradient, px,
 };
+use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use hw_core::registers::BatteryMode;
 
 use crate::components::segmented_slider::{SegmentOption, section_header, segmented_slider};
 use crate::components::{BadgeTone, protocol_badge};
-use crate::state::AppStore;
+use crate::state::{AppStore, battery_mode_label};
 use crate::theme::{MONO_FONT_FAMILY, Palette};
 
-pub fn render_battery_power<F>(store: &AppStore, palette: &Palette, on_set_battery: F) -> AnyElement
+pub enum BatteryPowerAction {
+    SetMode(BatteryMode),
+    ToggleAutoRestore(bool),
+}
+
+pub fn render_battery_power<F>(store: &AppStore, palette: &Palette, on_action: F) -> AnyElement
 where
-    F: Fn(BatteryMode, &mut App) + Clone + 'static,
+    F: Fn(BatteryPowerAction, &mut App) + Clone + 'static,
 {
     let tel = store.telemetry.as_ref();
     let st = store.state.as_ref();
@@ -186,7 +192,12 @@ where
         None => "正在读取电池健康保护寄存器状态...",
     };
 
-    let cb = on_set_battery.clone();
+    let cb = on_action.clone();
+    let auto_cb = on_action;
+    let saved_hint = match store.saved_battery_mode {
+        Some(m) => format!("已记住：{}", battery_mode_label(m)),
+        None => "切换一次策略即自动记住".to_string(),
+    };
     let policy_card = div()
         .w_full()
         .p(px(20.))
@@ -226,10 +237,33 @@ where
             palette,
             move |idx, cx| {
                 if let Some(&mode) = modes_order.get(idx) {
-                    cb(mode, cx);
+                    cb(BatteryPowerAction::SetMode(mode), cx);
                 }
             },
         ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .flex_wrap()
+                .pt(px(2.))
+                .child(
+                    Switch::new("bat-auto-restore")
+                        .checked(store.auto_restore_battery_mode)
+                        .label("启动时自动恢复上次策略（防止重启后 EC 重置）")
+                        .on_change(move |checked, _, cx| {
+                            auto_cb(BatteryPowerAction::ToggleAutoRestore(*checked), cx);
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(palette.fg_subtle)
+                        .child(saved_hint),
+                ),
+        )
         .child(
             div()
                 .px(px(12.))

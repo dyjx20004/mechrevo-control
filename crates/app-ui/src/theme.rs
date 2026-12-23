@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use gpui::{App, BoxShadow, Hsla, point, px, rgb, rgba};
 use gpui_component::{Theme, ThemeMode};
-use hw_core::registers::PerfMode;
+use hw_core::registers::{BatteryMode, PerfMode};
 use serde::{Deserialize, Serialize};
 
 use crate::state::NavTab;
@@ -20,6 +20,10 @@ pub const AMBIENT_GLOW_LEVELS: [u8; 4] = [0, 35, 70, 100];
 
 pub const fn default_ambient_glow() -> u8 {
     35
+}
+
+pub const fn default_true() -> bool {
+    true
 }
 
 /// 将任意 `ambient_glow` 百分比归一化到合法档位（0 / 35 / 70 / 100）。
@@ -529,6 +533,10 @@ pub struct UiPrefs {
     pub geek_mode: bool,
     pub osd_enabled: bool,
     pub quick_unlock_mode: bool,
+    #[serde(default)]
+    pub saved_battery_mode: Option<BatteryMode>,
+    #[serde(default = "default_true")]
+    pub auto_restore_battery_mode: bool,
 }
 
 impl Default for UiPrefs {
@@ -546,6 +554,8 @@ impl Default for UiPrefs {
             geek_mode: false,
             osd_enabled: true,
             quick_unlock_mode: true,
+            saved_battery_mode: None,
+            auto_restore_battery_mode: true,
         }
     }
 }
@@ -603,6 +613,19 @@ mod tests {
         assert!(!prefs.geek_mode);
         assert!(prefs.osd_enabled);
         assert!(prefs.quick_unlock_mode);
+        assert_eq!(prefs.saved_battery_mode, None);
+        assert!(prefs.auto_restore_battery_mode);
+    }
+
+    #[test]
+    fn ui_prefs_round_trips_saved_battery_mode() {
+        let mut prefs = UiPrefs::default();
+        prefs.saved_battery_mode = Some(BatteryMode::Low);
+        prefs.auto_restore_battery_mode = false;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let parsed: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.saved_battery_mode, Some(BatteryMode::Low));
+        assert!(!parsed.auto_restore_battery_mode);
     }
 
     #[test]

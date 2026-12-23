@@ -14,7 +14,7 @@ use hw_core::{
     AuditEntry, BatteryModeResult, CoreResult, DeviceState, FanBoostResult, FanCurveResult,
     HardwareController, HealthSnapshot, HotkeyEvent, HotkeyListener, HotkeyStatus, KeyboardResult,
     ModeResult, ResetCurveResult, SafetyGuard, SystemHardwareInfo, TelemetryService,
-    TelemetrySnapshot,
+    TelemetrySnapshot, UNLOCK_CONFIRMATION,
 };
 
 pub const POLL_FOREGROUND: Duration = Duration::from_millis(1500);
@@ -44,6 +44,7 @@ pub enum WorkerCmd {
     },
     ResetFanCurve(PresetMode),
     SetBatteryMode(BatteryMode),
+    RestoreBatteryModeIfNeeded { target: BatteryMode },
     SetKeyboardBasic {
         enabled: bool,
         brightness: u8,
@@ -60,6 +61,7 @@ pub enum CommandOutcome {
     FanCurveSaved(FanCurveResult),
     FanCurveReset(ResetCurveResult),
     BatteryModeChanged(BatteryModeResult),
+    BatteryModeRestored(BatteryModeResult),
     KeyboardChanged(KeyboardResult),
 }
 
@@ -287,6 +289,40 @@ fn handle_cmd(
                 action: "battery_mode",
                 result,
             });
+            send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
+        }
+        WorkerCmd::RestoreBatteryModeIfNeeded { target } => {
+            let health = telemetry.get_health(guard);
+            if !health.driver_ok
+                || health.project_id != Some(0x19)
+                || !health.conflicts.is_empty()
+                || !health.write_capable
+            {
+                return false;
+            }
+            if let Ok(state) = telemetry.get_state(guard)
+                && state.battery_mode == Some(target)
+            {
+                return false;
+            }
+            let was_read_only = guard.is_read_only();
+            let result = (|| {
+                if was_read_only {
+                    guard.set_read_only(false, Some(UNLOCK_CONFIRMATION))?;
+                }
+                let write_res = controller
+                    .set_battery_mode(target)
+                    .map(CommandOutcome::BatteryModeRestored);
+                if was_read_only {
+                    let _ = guard.set_read_only(true, None);
+                }
+                write_res
+            })();
+            let _ = event_tx.send(WorkerEvent::CommandFinished {
+                action: "battery_restore",
+                result,
+            });
+            send_health(event_tx, telemetry, guard);
             send_audit(event_tx, guard, AUDIT_DEFAULT_LIMIT);
         }
         WorkerCmd::SetKeyboardBasic {

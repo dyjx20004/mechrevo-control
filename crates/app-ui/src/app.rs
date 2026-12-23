@@ -31,12 +31,12 @@ use crate::dgpu;
 use crate::display;
 use crate::profiles::{self, UserProfile};
 use crate::state::{
-    AppStore, NavTab, PerfSubTab, ToastLevel, effective_pl_for_draft, extract_local_hms,
-    format_hotkey_event,
+    AppStore, NavTab, PerfSubTab, ToastLevel, battery_mode_label, effective_pl_for_draft,
+    extract_local_hms, format_hotkey_event, should_auto_restore_battery_mode,
 };
 use crate::theme::{MONO_FONT_FAMILY, Palette, UiPrefs, apply_to_gpui};
 use crate::tray::{TrayAction, TrayController};
-use crate::views::battery_power::render_battery_power;
+use crate::views::battery_power::{BatteryPowerAction, render_battery_power};
 use crate::views::display_gpu::{DisplayGpuAction, render_display_gpu};
 use crate::views::fan_curve::FanCurveAction;
 use crate::views::keyboard_quick::{KeyboardQuickAction, render_keyboard_quick};
@@ -56,6 +56,8 @@ pub struct AppHost {
     pub tray: Option<TrayController>,
     pub active_window: Option<WindowHandle<Root>>,
     last_ac_online: Option<bool>,
+    battery_restore_attempted: bool,
+    wake_rx: Option<std::sync::mpsc::Receiver<()>>,
     _pump_task: gpui::Task<()>,
 }
 
@@ -71,6 +73,7 @@ impl AppHost {
         allow_write_arg: bool,
         audit_path_display: String,
         start_minimized: bool,
+        wake_rx: Option<std::sync::mpsc::Receiver<()>>,
     ) -> Self {
         let mut store = AppStore::new(
             prefs.last_tab,
@@ -91,6 +94,8 @@ impl AppHost {
         store.geek_mode = prefs.geek_mode;
         store.osd_enabled = prefs.osd_enabled;
         store.quick_unlock_mode = prefs.quick_unlock_mode;
+        store.saved_battery_mode = prefs.saved_battery_mode;
+        store.auto_restore_battery_mode = prefs.auto_restore_battery_mode;
         store.display_refresh = display::query_display_refresh(is_mock);
         store.color_profile = color_profile::query_color_profile(is_mock);
         store.profiles = profiles::load_profiles();
@@ -148,6 +153,8 @@ impl AppHost {
             tray,
             active_window: None,
             last_ac_online: None,
+            battery_restore_attempted: false,
+            wake_rx,
             _pump_task: pump_task,
         }
     }
@@ -166,6 +173,8 @@ impl AppHost {
             geek_mode: self.store.geek_mode,
             osd_enabled: self.store.osd_enabled,
             quick_unlock_mode: self.store.quick_unlock_mode,
+            saved_battery_mode: self.store.saved_battery_mode,
+            auto_restore_battery_mode: self.store.auto_restore_battery_mode,
         }
         .save();
     }
@@ -588,9 +597,24 @@ impl AppHost {
                                 st.battery_mode = Some(res.mode);
                                 st.battery_register_0x07a6 = res.register_0x07a6;
                             }
+                            self.store.saved_battery_mode = Some(res.mode);
+                            self.save_prefs();
                             self.store.push_toast(
                                 ToastLevel::Success,
-                                format!("电池保护模式已切换为 {:?}", res.mode),
+                                format!("电池保护策略已切换并记住：{}", battery_mode_label(res.mode)),
+                            );
+                        }
+                        Ok(CommandOutcome::BatteryModeRestored(res)) => {
+                            if let Some(st) = self.store.state.as_mut() {
+                                st.battery_mode = Some(res.mode);
+                                st.battery_register_0x07a6 = res.register_0x07a6;
+                            }
+                            self.store.push_toast(
+                                ToastLevel::Info,
+                                format!(
+                                    "已自动恢复充电保护策略：{}",
+                                    battery_mode_label(res.mode)
+                                ),
                             );
                         }
                         Ok(CommandOutcome::KeyboardChanged(res)) => {
@@ -624,9 +648,19 @@ impl AppHost {
                             if action == "write_lock" {
                                 self.store.write_lock_error = Some(err.message.clone());
                             }
+                            let level = if action == "battery_restore" {
+                                ToastLevel::Warning
+                            } else {
+                                ToastLevel::Error
+                            };
+                            let prefix = if action == "battery_restore" {
+                                "自动恢复充电保护失败："
+                            } else {
+                                ""
+                            };
                             self.store.push_toast(
-                                ToastLevel::Error,
-                                format!("[{}] {}", err.code.as_str(), err.message),
+                                level,
+                                format!("{prefix}[{}] {}", err.code.as_str(), err.message),
                             );
                         }
                     }
@@ -647,6 +681,32 @@ impl AppHost {
                     }
                 }
             }
+        }
+
+        if !self.battery_restore_attempted
+            && let (Some(health), Some(state)) = (&self.store.health, &self.store.state)
+        {
+            self.battery_restore_attempted = true;
+            if let Some(target) = should_auto_restore_battery_mode(
+                self.store.auto_restore_battery_mode,
+                self.store.saved_battery_mode,
+                health,
+                state,
+            ) {
+                self.worker
+                    .send(WorkerCmd::RestoreBatteryModeIfNeeded { target });
+            }
+        }
+
+        let mut wake_requested = false;
+        if let Some(rx) = &self.wake_rx {
+            while rx.try_recv().is_ok() {
+                wake_requested = true;
+            }
+        }
+        if wake_requested {
+            self.show_or_open_window(cx);
+            dirty = true;
         }
 
         if self.store.prune_toasts() {
@@ -1459,11 +1519,18 @@ impl Render for MechrevoApp {
             }
             NavTab::BatteryPower => {
                 let h = host_entity.clone();
-                render_battery_power(store_ref, &palette, move |mode, cx| {
-                    h.update(cx, |host, _| {
-                        if !host.store.is_busy("battery_mode") {
-                            host.store.busy_actions.insert("battery_mode");
-                            host.worker.send(WorkerCmd::SetBatteryMode(mode));
+                render_battery_power(store_ref, &palette, move |act, cx| {
+                    h.update(cx, |host, cx| match act {
+                        BatteryPowerAction::SetMode(mode) => {
+                            if !host.store.is_busy("battery_mode") {
+                                host.store.busy_actions.insert("battery_mode");
+                                host.worker.send(WorkerCmd::SetBatteryMode(mode));
+                            }
+                        }
+                        BatteryPowerAction::ToggleAutoRestore(val) => {
+                            host.store.auto_restore_battery_mode = val;
+                            host.save_prefs();
+                            cx.notify();
                         }
                     });
                 })

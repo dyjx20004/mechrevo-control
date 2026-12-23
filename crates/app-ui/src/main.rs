@@ -138,6 +138,110 @@ fn default_audit_path() -> PathBuf {
 }
 
 /// Windows 命名互斥体单实例守卫（防止双开抢写 EC）。
+const WAKE_EVENT_NAME: &str = "Local\\MechrevoControl_GM5HG0A_WakeEvent\0";
+
+#[cfg(windows)]
+fn signal_existing_instance() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    use windows::core::PCWSTR;
+
+    let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+    // SAFETY: `name` 为以 NUL 结尾的合法 UTF-16 字符串，句柄成功打开后立即置位并关闭。
+    unsafe {
+        if let Ok(handle) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) {
+            let _ = SetEvent(handle);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn signal_existing_instance() {}
+
+/// Windows 命名自动重置事件监听器：次实例双击启动时唤醒主实例已驻留托盘的窗口。
+#[cfg(windows)]
+struct WakeServer {
+    handle: windows::Win32::Foundation::HANDLE,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl WakeServer {
+    fn start() -> Option<(Self, std::sync::mpsc::Receiver<()>)> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        use windows::core::PCWSTR;
+
+        let name: Vec<u16> = WAKE_EVENT_NAME.encode_utf16().collect();
+        // SAFETY: 创建本进程持有的 auto-reset 命名事件；析构时先通知线程退出再 join 后 CloseHandle。
+        let handle = unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }.ok()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_thread = Arc::clone(&shutdown);
+        let raw_handle = handle.0 as usize;
+
+        let thread = std::thread::Builder::new()
+            .name("mr-wake-listener".to_string())
+            .spawn(move || {
+                let h = HANDLE(raw_handle as *mut core::ffi::c_void);
+                loop {
+                    // SAFETY: `WakeServer::drop` 保证在本线程完全退出后才关闭句柄。
+                    let wait = unsafe { WaitForSingleObject(h, INFINITE) };
+                    if shutdown_thread.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if wait == WAIT_OBJECT_0 && tx.send(()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        Some((
+            Self {
+                handle,
+                shutdown,
+                thread,
+            },
+            rx,
+        ))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WakeServer {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::SetEvent;
+
+        self.shutdown.store(true, Ordering::Release);
+        // SAFETY: 置位唤醒阻塞的等待线程，待 join 完成后再关闭唯一句柄。
+        unsafe {
+            let _ = SetEvent(self.handle);
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct WakeServer;
+
+#[cfg(not(windows))]
+impl WakeServer {
+    fn start() -> Option<(Self, std::sync::mpsc::Receiver<()>)> {
+        None
+    }
+}
+
 #[cfg(windows)]
 struct SingleInstanceGuard {
     handle: windows::Win32::Foundation::HANDLE,
@@ -187,6 +291,10 @@ impl SingleInstanceGuard {
     }
 }
 
+struct HostGlobal(#[allow(dead_code)] gpui::Entity<AppHost>);
+
+impl gpui::Global for HostGlobal {}
+
 struct SafeShutdownGuard(Arc<HardwareController>);
 
 impl Drop for SafeShutdownGuard {
@@ -200,9 +308,15 @@ fn main() {
     let opts = CliOptions::parse();
 
     let Some(_instance_guard) = SingleInstanceGuard::acquire() else {
-        log::warn!("检测到已有 mechrevo-control 实例在运行，退出当前重复进程。");
+        signal_existing_instance();
+        log::warn!("检测到已有 mechrevo-control 实例在运行，已发送唤醒信号并退出当前重复进程。");
         return;
     };
+    let (wake_server, wake_rx) = match WakeServer::start() {
+        Some((srv, rx)) => (Some(srv), Some(rx)),
+        None => (None, None),
+    };
+    let _wake_server = wake_server;
 
     // 构建硬件核心层：默认软件只读锁定（可在窗口内点按钮解锁），仅显式 --read-only 禁用底层可写通道。
     let sys_reader = Arc::new(SystemReader::new());
@@ -250,6 +364,7 @@ fn main() {
     let is_mock = opts.mock;
     let allow_write_arg = !opts.read_only;
     let start_minimized = opts.minimized;
+    let mut wake_rx_opt = wake_rx;
 
     gpui_platform::application()
         .with_assets(AppAssets)
@@ -258,6 +373,7 @@ fn main() {
             gpui_component::init(cx);
             apply_to_gpui(prefs.skin, prefs.theme, prefs.ambient_glow, cx);
 
+            let rx = wake_rx_opt.take();
             let host = cx.new(|cx| {
                 AppHost::new(
                     cx,
@@ -269,8 +385,11 @@ fn main() {
                     allow_write_arg,
                     audit_display.clone(),
                     start_minimized,
+                    rx,
                 )
             });
+            // 全局强引用保活 AppHost：确保 `--minimized` 零窗口启动及关窗销毁进托盘后仍常驻运行。
+            cx.set_global(HostGlobal(host.clone()));
 
             // `--minimized` 冷启动时不创建主窗口与 D3D11 SwapChain，直接驻留托盘。
             if !start_minimized {
